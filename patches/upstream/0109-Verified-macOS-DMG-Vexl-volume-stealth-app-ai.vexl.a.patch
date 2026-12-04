@@ -1,0 +1,44 @@
+From fbf711b3bcee9b1be243a7fcc5505f65817ea39f Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 03:06:13 -0500
+Subject: [PATCH 109/130] Verified macOS DMG: Vexl volume, stealth app,
+ ai.vexl.assistant identity
+
+---
+ CHANGELOG.md                          |  1 +
+ docs/audit/2026-12-03-gates-round1.md | 10 ++++++++--
+ 2 files changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index affe923a..231ea1c6 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -7,6 +7,7 @@
+ - **Per-meeting AI budget** — `sessionTokenCap` (or `NATIVELY_SESSION_TOKEN_CAP`) caps the estimated tokens one meeting may spend. Once reached, automatic and manual AI calls are refused in the main process instead of billed. 0/unset keeps today's unlimited behavior; the ledger is readable over `get-session-budget`.
+ - **Zod IPC validation** — `set-model`, `open-external`, `set-setting` and every `*-api-key` setter parse their renderer argument with shared schemas (bounded model id; https / macOS-settings URL only; bounded key with no control characters) before the main process uses it.
+ - **First-run BYOK path** — the welcome screen now offers “Use my own API keys”, which opens Settings › AI Providers and finishes onboarding, so a fresh install can be set up without a `.env` file or a plan.
++- **macOS DMG verified** — built `corespeechd-3.2.1-x64.dmg`, mounted it as **Vexl**, confirmed the app inside is the stealth `corespeechd.app` with bundle id `ai.vexl.assistant`; the Windows workflow builds the `.exe` counterpart.
+ - **Packaged egress audit** — an Intel `.app` was packaged, identity-verified, booted under Rosetta with the egress ledger, and made 13 requests to only `localhost` (Ollama) and `api.natively.software`.
+ - **CI runs the OS harnesses** — the Windows matrix leg now executes `test:capture:win` (Win32 affinity/toolwindow flags) and both legs run `test:crash` (real BrowserWindow crash → restore), so gate 3/4 evidence is produced on every push instead of only locally.
+ - **Windows capture-affinity check** — `npm run test:capture:win` reads `GetWindowDisplayAffinity` back from the OS (protected 0x11/0x01, control/off 0) and verifies `WS_EX_TOOLWINDOW` on a skipTaskbar window; the Windows release workflow runs it on a real host.
+diff --git a/docs/audit/2026-12-03-gates-round1.md b/docs/audit/2026-12-03-gates-round1.md
+index f51ce207..c1b1adae 100644
+--- a/docs/audit/2026-12-03-gates-round1.md
++++ b/docs/audit/2026-12-03-gates-round1.md
+@@ -78,8 +78,14 @@ Windows host (the workflow does).
+ 
+ ## Packaging identity
+ 
+-A real `electron-builder --mac --dir` run (icon overridden because this machine
+-lacks Xcode 26's `actool`) produced an app with **CFBundleIdentifier
++A real `electron-builder --mac dmg --x64` run produced
++`corespeechd-3.2.1-x64.dmg` (677 MB), mounted it as **/Volumes/Vexl**, and the
++app inside passed `verify-packaged-identity` (and the standard framework /
++signature verification). The build used an icon override because this machine
++lacks Xcode 26's `actool`; the release runner (`macos-26`) builds the real
++Icon Composer document and the Parakeet helper.
++
++An earlier `electron-builder --mac --dir` run produced an app with **CFBundleIdentifier
+ `ai.vexl.assistant`, CFBundleName `corespeechd`, CFBundleDisplayName `Vexl`** —
+ verified directly from the built Info.plist. Full packaging stops at the
+ Parakeet Neural Engine helper, which requires Xcode 26 / Swift 6.2; the release

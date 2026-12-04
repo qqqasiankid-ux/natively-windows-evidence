@@ -1,0 +1,101 @@
+From e9e0e5b7d0e551641e6af1ba2514ab762e856d8f Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:28:26 -0500
+Subject: [PATCH 024/130] PhoneMirror: survive os.networkInterfaces() throwing
+ (Windows) instead of rejecting every status emit
+
+---
+ electron/services/PhoneMirrorService.ts       |  7 +-
+ ...rNetworkInterfacesThrow2026_12_03.test.mjs | 65 +++++++++++++++++++
+ 2 files changed, 71 insertions(+), 1 deletion(-)
+ create mode 100644 electron/services/__tests__/PhoneMirrorNetworkInterfacesThrow2026_12_03.test.mjs
+
+diff --git a/electron/services/PhoneMirrorService.ts b/electron/services/PhoneMirrorService.ts
+index d3ae428d..6e26183a 100644
+--- a/electron/services/PhoneMirrorService.ts
++++ b/electron/services/PhoneMirrorService.ts
+@@ -2652,7 +2652,12 @@ function rankLanIp(name: string, ip: string): number {
+ 
+ function getLanIPs(): string[] {
+   const candidates: { ip: string; name: string }[] = [];
+-  const ifaces = os.networkInterfaces();
++  // Throws on some Windows setups (uv_interface_addresses): no LAN URL beats a rejected status emit.
++  let ifaces: ReturnType<typeof os.networkInterfaces>;
++  try { ifaces = os.networkInterfaces(); } catch (e) {
++    console.warn('[PhoneMirror] Could not enumerate network interfaces:', (e as Error)?.message);
++    return [];
++  }
+   for (const [name, list] of Object.entries(ifaces)) {
+     if (!list) continue;
+     if (VIRTUAL_IFACE_RE.test(name)) continue;
+diff --git a/electron/services/__tests__/PhoneMirrorNetworkInterfacesThrow2026_12_03.test.mjs b/electron/services/__tests__/PhoneMirrorNetworkInterfacesThrow2026_12_03.test.mjs
+new file mode 100644
+index 00000000..3fd9f954
+--- /dev/null
++++ b/electron/services/__tests__/PhoneMirrorNetworkInterfacesThrow2026_12_03.test.mjs
+@@ -0,0 +1,65 @@
++// os.networkInterfaces() throws on some Windows setups (uv_interface_addresses
++// ERR_SYSTEM_ERROR: certain VPN/virtual adapters, sandboxes). PhoneMirror's
++// status snapshot runs on EVERY phone/extension connect and disconnect, inside
++// an async setTimeout, so one throw became an unhandledRejection per event;
++// five in a minute (a reconnect storm) end the app (main.ts give-up).
++//
++// Run with: NATIVELY_CORE_SMOKE=1 node scripts/build-electron.js && node --test electron/services/__tests__/PhoneMirrorNetworkInterfacesThrow2026_12_03.test.mjs
++import { test, before, after } from 'node:test';
++import assert from 'node:assert/strict';
++import path from 'node:path';
++import os from 'node:os';
++import fs from 'node:fs';
++import http from 'node:http';
++import Module from 'node:module';
++import { fileURLToPath, pathToFileURL } from 'node:url';
++
++const __dirname = path.dirname(fileURLToPath(import.meta.url));
++const repoRoot = path.resolve(__dirname, '../../../');
++const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'natively-pm-nif-'));
++const electronStub = {
++  app: { isReady: () => true, getPath: () => userDataDir, whenReady: () => Promise.resolve(), on: () => {} },
++  BrowserWindow: class { static getFocusedWindow() { return null; } static getAllWindows() { return []; } },
++  safeStorage: {
++    isEncryptionAvailable: () => true,
++    encryptString: (s) => Buffer.from('enc:' + s, 'utf8'),
++    decryptString: (buf) => Buffer.from(buf).toString('utf8').replace(/^enc:/, ''),
++  },
++};
++const originalLoad = Module._load;
++const originalListen = http.Server.prototype.listen;
++const realNetworkInterfaces = os.networkInterfaces;
++let svc;
++
++before(async () => {
++  Module._load = function (request, parent, isMain) { return request === 'electron' ? electronStub : originalLoad.call(this, request, parent, isMain); };
++  // Never touch the ports a real Natively may hold.
++  http.Server.prototype.listen = function (...args) {
++    if (typeof args[0] === 'number' && args[0] >= 4123 && args[0] < 4135) {
++      process.nextTick(() => this.emit('error', Object.assign(new Error('taken (test)'), { code: 'EADDRINUSE' })));
++      return this;
++    }
++    return originalListen.apply(this, args);
++  };
++  const mod = await import(pathToFileURL(path.resolve(repoRoot, 'dist-electron/electron/services/PhoneMirrorService.js')).href);
++  svc = mod.PhoneMirrorService.getInstance();
++});
++after(async () => {
++  os.networkInterfaces = realNetworkInterfaces;
++  if (svc?.isRunning()) await svc.stop({ persist: false });
++  Module._load = originalLoad;
++  http.Server.prototype.listen = originalListen;
++  fs.rmSync(userDataDir, { recursive: true, force: true });
++});
++
++test('snapshot() survives os.networkInterfaces() throwing and advertises no LAN URL', async () => {
++  await svc.start({ exposeOnLan: false, persist: false });
++  svc.bindAddress = '0.0.0.0'; // the LAN-advertising branch
++  os.networkInterfaces = () => { throw Object.assign(new Error('uv_interface_addresses returned an error'), { code: 'ERR_SYSTEM_ERROR' }); };
++  const warn = console.warn; console.warn = () => {};
++  try {
++    const info = await svc.snapshot();
++    assert.deepEqual(info.lanUrls, []);
++    assert.equal(info.primaryUrl, null, 'no QR for an unreachable loopback URL');
++  } finally { console.warn = warn; os.networkInterfaces = realNetworkInterfaces; svc.bindAddress = '127.0.0.1'; }
++});

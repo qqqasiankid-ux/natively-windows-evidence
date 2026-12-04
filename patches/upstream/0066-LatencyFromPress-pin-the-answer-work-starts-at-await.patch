@@ -1,0 +1,26 @@
+From 2fe44474794b99e331757c2eeb26f0db9ab728ce Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:13:07 -0500
+Subject: [PATCH 066/130] LatencyFromPress pin: the answer work starts at
+ 'await _tracked(', pressedAt still precedes it
+
+---
+ .../services/__tests__/LatencyFromPress2026_11_06.test.mjs   | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/electron/services/__tests__/LatencyFromPress2026_11_06.test.mjs b/electron/services/__tests__/LatencyFromPress2026_11_06.test.mjs
+index f587c5b8..2073c954 100644
+--- a/electron/services/__tests__/LatencyFromPress2026_11_06.test.mjs
++++ b/electron/services/__tests__/LatencyFromPress2026_11_06.test.mjs
+@@ -25,7 +25,10 @@ test('no start given, or a start in the future: it starts now', () => {
+ test('What to answer passes the press time to the engine, which starts its trace from it', () => {
+   const ipc = read('electron/ipcHandlers.ts');
+   const handler = ipc.split("'generate-what-to-say',")[1].split('safeHandle(')[0];
+-  assert.ok(handler.indexOf('const pressedAt = tracerNow();') < handler.indexOf('return _tracked(async () => {'), 'taken before any work');
++  // The work now starts at `pressResult = await _tracked(async () => {` (the funnel's press wrapper replaced `return _tracked`).
++  const trackedAt = handler.indexOf('await _tracked(async () => {');
++  assert.ok(trackedAt > 0, 'the answer work still runs inside _tracked');
++  assert.ok(handler.indexOf('const pressedAt = tracerNow();') < trackedAt, 'taken before any work');
+   assert.ok(handler.indexOf('const pressedAt = tracerNow();') < handler.indexOf('screen pre-pass'));
+   assert.match(handler, /screenContext,\s*pressedAt,/);
+   assert.match(read('electron/IntelligenceEngine.ts'), /\.\.\.\(typeof options\?\.pressedAt === 'number' \? \{ startedAt: options\.pressedAt \} : \{\}\),/);

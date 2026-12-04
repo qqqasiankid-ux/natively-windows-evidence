@@ -1,0 +1,31 @@
+From 802a196ae07a3b1748c7525ef4dc6e01e109de4f Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:15:38 -0500
+Subject: [PATCH 069/130] VisionTestGaps: remove its temp userData after the
+ run
+
+---
+ electron/services/__tests__/VisionTestGaps2026_10_01.test.mjs | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/electron/services/__tests__/VisionTestGaps2026_10_01.test.mjs b/electron/services/__tests__/VisionTestGaps2026_10_01.test.mjs
+index 582f1087..0b95a13e 100644
+--- a/electron/services/__tests__/VisionTestGaps2026_10_01.test.mjs
++++ b/electron/services/__tests__/VisionTestGaps2026_10_01.test.mjs
+@@ -8,7 +8,7 @@
+  * boundary, the fallback engine with real attempt counting, and the pre-pass
+  * registry's real rung list.
+  */
+-import { test, describe, beforeEach, afterEach } from 'node:test';
++import { test, describe, beforeEach, afterEach, after } from 'node:test';
+ import assert from 'node:assert/strict';
+ import fs from 'node:fs';
+ import os from 'node:os';
+@@ -21,6 +21,7 @@ const require = createRequire(import.meta.url);
+ const dist = (p) => path.join(__dirname, '../../../dist-electron/electron', p);
+ const electronPath = require.resolve('electron');
+ const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'vision-test-gaps-'));
++after(() => { fs.rmSync(userData, { recursive: true, force: true }); }); // it used to leave one directory behind per run
+ require.cache[electronPath] = {
+   id: electronPath, filename: electronPath, loaded: true,
+   exports: { app: { isReady: () => true, getPath: () => userData, getVersion: () => '0.0.0-test' }, safeStorage: { isEncryptionAvailable: () => false },

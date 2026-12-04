@@ -1,0 +1,125 @@
+From 4e5d6fa050c307b24c2552f05de216ce896b899b Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:26:22 -0500
+Subject: [PATCH 021/130] Hotkeys: isolate shortcut subscribers so a throw
+ cannot escape globalShortcut as uncaughtException
+
+---
+ electron/services/KeybindManager.ts           | 17 ++++-
+ ...SubscriberThrowIsolated2026_12_03.test.mjs | 65 +++++++++++++++++++
+ 2 files changed, 79 insertions(+), 3 deletions(-)
+ create mode 100644 electron/services/__tests__/KeybindSubscriberThrowIsolated2026_12_03.test.mjs
+
+diff --git a/electron/services/KeybindManager.ts b/electron/services/KeybindManager.ts
+index e0c36230..f9be691f 100644
+--- a/electron/services/KeybindManager.ts
++++ b/electron/services/KeybindManager.ts
+@@ -240,7 +240,18 @@ export class KeybindManager {
+     public triggerActionById(actionId: string): void {
+         const kb = this.keybinds.get(actionId);
+         if (!kb || !kb.isGlobal) return;
+-        this.onShortcutTriggeredCallbacks.forEach(cb => cb(actionId));
++        this.dispatchShortcut(actionId);
++    }
++
++    /**
++     * Run every subscriber, each isolated. A throw out of a globalShortcut
++     * callback is an uncaughtException in main, which ends the app, and an
++     * unguarded forEach also starved every subscriber after the one that threw.
++     */
++    private dispatchShortcut(actionId: string): void {
++        for (const cb of this.onShortcutTriggeredCallbacks) {
++            try { cb(actionId); } catch (e) { console.error(`[KeybindManager] Shortcut subscriber threw for ${actionId}:`, e); }
++        }
+     }
+ 
+     public static getInstance(): KeybindManager {
+@@ -481,7 +492,7 @@ export class KeybindManager {
+                 }
+                 try {
+                     globalShortcut.register(acc, () => {
+-                        this.onShortcutTriggeredCallbacks.forEach(cb => cb(kb.id));
++                        this.dispatchShortcut(kb.id);
+                     });
+                     if (globalShortcut.isRegistered(acc)) {
+                         console.log(`[KeybindManager] Registered global shortcut: ${acc} -> ${kb.id}`);
+@@ -621,7 +632,7 @@ export class KeybindManager {
+             lost++;
+             try {
+                 globalShortcut.register(acc, () => {
+-                    this.onShortcutTriggeredCallbacks.forEach(cb => cb(kb.id));
++                    this.dispatchShortcut(kb.id);
+                 });
+                 if (globalShortcut.isRegistered(acc)) {
+                     recovered++;
+diff --git a/electron/services/__tests__/KeybindSubscriberThrowIsolated2026_12_03.test.mjs b/electron/services/__tests__/KeybindSubscriberThrowIsolated2026_12_03.test.mjs
+new file mode 100644
+index 00000000..69d68f19
+--- /dev/null
++++ b/electron/services/__tests__/KeybindSubscriberThrowIsolated2026_12_03.test.mjs
+@@ -0,0 +1,65 @@
++// A throwing shortcut subscriber must not escape the globalShortcut callback.
++// In Electron main that is an uncaughtException, and main.ts answers every
++// uncaughtException by closing the database and exiting (terminateAfterFatalError):
++// one buggy subscriber turned a hotkey press into an app quit, and starved the
++// subscribers registered after it.
++//
++// Same code path on macOS (globalShortcut) and Windows (globalShortcut + the
++// stealth-hook triggerActionById); both are asserted.
++//
++// Run with: NATIVELY_CORE_SMOKE=1 node scripts/build-electron.js && node --test electron/services/__tests__/KeybindSubscriberThrowIsolated2026_12_03.test.mjs
++import { test, before } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import Module, { createRequire } from 'node:module';
++import { fileURLToPath } from 'node:url';
++
++const __dirname = path.dirname(fileURLToPath(import.meta.url));
++const repoRoot = path.resolve(__dirname, '../../..');
++const require = createRequire(import.meta.url);
++
++const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'keybind-throw-'));
++const handlers = new Map();
++const electronStub = {
++  app: { getPath: () => userData, isReady: () => true, isPackaged: false, getVersion: () => '0.0.0', on() {}, whenReady: () => Promise.resolve() },
++  globalShortcut: {
++    register(acc, fn) { handlers.set(acc, fn); return true; },
++    unregister(acc) { handlers.delete(acc); },
++    unregisterAll() { handlers.clear(); },
++    isRegistered(acc) { return handlers.has(acc); },
++  },
++  Menu: { buildFromTemplate: () => ({}), setApplicationMenu() {} },
++  BrowserWindow: { getAllWindows: () => [] },
++  ipcMain: { handle() {}, on() {}, removeHandler() {} },
++};
++const realLoad = Module._load;
++Module._load = function (request, ...rest) { return request === 'electron' ? electronStub : realLoad.call(this, request, ...rest); };
++
++let km;
++before(() => {
++  const { KeybindManager } = require(path.resolve(repoRoot, 'dist-electron/electron/services/KeybindManager.js'));
++  km = KeybindManager.getInstance();
++  km.registerGlobalShortcuts();
++});
++
++test('a throwing subscriber is contained: the shortcut callback does not throw and later subscribers still run', () => {
++  const seen = [];
++  km.onShortcutTriggered(() => { throw new Error('subscriber bug'); });
++  km.onShortcutTriggered((id) => seen.push(id));
++  const toggle = handlers.get('CommandOrControl+B');
++  assert.equal(typeof toggle, 'function', 'toggle-visibility is registered globally in launcher mode');
++
++  const realError = console.error;
++  console.error = () => {};
++  try {
++    assert.doesNotThrow(() => toggle());
++    assert.deepEqual(seen, ['general:toggle-visibility']);
++
++    // Windows stealth hook dispatch (hook swallows the chord, then calls this).
++    seen.length = 0;
++    assert.doesNotThrow(() => km.triggerActionById('general:toggle-visibility'));
++    assert.deepEqual(seen, ['general:toggle-visibility']);
++  } finally { console.error = realError; }
++});

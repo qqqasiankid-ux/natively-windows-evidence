@@ -1,0 +1,26 @@
+From f755c05ffe53001b4ad12f8d633f85078d2d2d5e Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:25:17 -0500
+Subject: [PATCH 073/130] Test: meeting_stop pin window widened 2000->3000
+ (endMeetingTransition now opens with call-speaker/auto-answer bookkeeping;
+ still before teardown)
+
+---
+ electron/services/__tests__/TelemetryEmissionSites.test.mjs | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/electron/services/__tests__/TelemetryEmissionSites.test.mjs b/electron/services/__tests__/TelemetryEmissionSites.test.mjs
+index 94684aaa..bfbcf55c 100644
+--- a/electron/services/__tests__/TelemetryEmissionSites.test.mjs
++++ b/electron/services/__tests__/TelemetryEmissionSites.test.mjs
+@@ -110,7 +110,9 @@ describe('Phase 6 — TelemetryService production emission sites', () => {
+     // sits between the function header and the meeting_stop emission. The
+     // emission must still come BEFORE the teardown — verified below by
+     // comparing offsets against the first teardown side effect.
+-    const window = src.slice(idx, idx + 2000);
++    // 2000 → 3000: the function now opens with the desktop-call-speaker stop,
++    // auto-answer/auto-stop/funnel bookkeeping, still ahead of the real teardown.
++    const window = src.slice(idx, idx + 3000);
+     assert.match(window, /name:\s*['"]meeting_stop['"]/, 'meeting_stop must fire early in endMeeting (before teardown)');
+     const meetingStopOffset = window.search(/name:\s*['"]meeting_stop['"]/);
+     const teardownOffset = window.search(/setOverlayMousePassthrough\(false\)|stopAudioCapture\(|teardownIntelligence|isMeetingActive\s*=\s*false/);

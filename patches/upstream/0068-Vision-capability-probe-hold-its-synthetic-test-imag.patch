@@ -1,0 +1,57 @@
+From 5d9b6bed6000bb96a81a36dd6b02a8f7fd471929 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:15:20 -0500
+Subject: [PATCH 068/130] Vision capability probe: hold its synthetic test
+ image in memory instead of a temp file
+
+---
+ docs/audit/2026-12-03-hardening.md |  2 +-
+ electron/LLMHelper.ts              | 11 ++++++-----
+ 2 files changed, 7 insertions(+), 6 deletions(-)
+
+diff --git a/docs/audit/2026-12-03-hardening.md b/docs/audit/2026-12-03-hardening.md
+index b258b159..3b0c48e2 100644
+--- a/docs/audit/2026-12-03-hardening.md
++++ b/docs/audit/2026-12-03-hardening.md
+@@ -25,7 +25,7 @@ Evidence legend: **measured** (ran here) · **estimate** (published formula / ch
+ ## 2. What changed
+ 
+ **Privacy / data hygiene**
+-- Frames are held **only in memory** (`services/screen/volatileImages.ts`): same path strings (IPC, validation and renderer contracts unchanged), readers get private copies, `secureWipe*()` zeroes and drops, bounded (64 entries / 384 MB, derived frames evicted first), zeroed on quit and on fatal exit. Capture, stitched capture, phone/clipboard/drop images, formula images, optimizer output, OCR and the browser-page crop no longer touch the disk. Start-up purges residue from older builds.
++- Frames are held **only in memory** (`services/screen/volatileImages.ts`): same path strings (IPC, validation and renderer contracts unchanged), readers get private copies, `secureWipe*()` zeroes and drops, bounded (64 entries / 384 MB, derived frames evicted first), zeroed on quit and on fatal exit. Capture, stitched capture, phone/clipboard/drop images, formula images, optimizer output, OCR, the browser-page crop and the vision-capability probe image no longer touch the disk. Start-up purges residue from older builds.
+ - Screen **transcriptions** are memory-only (bounded LRU); migration v35 drops `screenshot_descriptions` and VACUUMs.
+ - PostHog/Axiom/Sentry code removed; telemetry is local JSONL only. Log redaction now covers free-text `Authorization:` / `x-goog-api-key:` / `?key=` / `token=`.
+ - Electron 43.7.7 → **43.9.0** (compromised intermediate-certificate advisory; ABI unchanged, no native rebuild needed).
+diff --git a/electron/LLMHelper.ts b/electron/LLMHelper.ts
+index 340806fe..85ea6361 100644
+--- a/electron/LLMHelper.ts
++++ b/electron/LLMHelper.ts
+@@ -4,7 +4,7 @@ import Groq from "groq-sdk"
+ import OpenAI from "openai"
+ import Anthropic from "@anthropic-ai/sdk"
+ import fs from "./services/screen/imageFs" // fs, except captured frames are read from memory (volatileImages.ts)
+-import { readImageHeader } from "./services/screen/volatileImages"
++import { readImageHeader, putVolatileImage, wipeVolatileImage } from "./services/screen/volatileImages"
+ import { backoffDelayMs, parseRetryAfterMs } from "./utils/retry"
+ import os from "os"
+ import path from "path"
+@@ -15181,14 +15181,15 @@ let isMultimodal = !!(imagePaths?.length);
+         },
+         null, null, signal, undefined, { visionProbe: true },
+       ),
+-      // os.tmpdir() with a unique name, removed when the stream ends: Windows
+-      // keeps a file locked while an adapter is still reading it.
++      // The probe image is held in memory like every frame (services/screen/volatileImages.ts):
++      // a path string that names no file, so nothing touches the disk and there is no
++      // Windows file lock to wait out. Dropped when the stream ends.
+       writeImage: (png) => {
+         const file = path.join(os.tmpdir(), `app-vision-test-${randomUUID()}.png`);
+-        fs.writeFileSync(file, png);
++        putVolatileImage(file, png);
+         return file;
+       },
+-      removeImage: (file) => { fs.rmSync(file, { force: true }); },
++      removeImage: (file) => { wipeVolatileImage(file); },
+       recorded: (s) => getVisionCapabilityStore().tested(s.provider, this.visionStoreBaseURL(s.provider), wire(s)),
+       record: (s, reads) => {
+         getVisionCapabilityStore().recordTest(s.provider, this.visionStoreBaseURL(s.provider), wire(s), reads);

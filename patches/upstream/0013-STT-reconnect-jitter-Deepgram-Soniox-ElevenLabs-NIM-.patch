@@ -1,0 +1,224 @@
+From f491e562ccb0794c389436bd3d4cddf66b06c224 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:22:38 -0500
+Subject: [PATCH 013/130] STT reconnect: jitter Deepgram/Soniox/ElevenLabs/NIM
+ backoff; ElevenLabs exhaustion is terminal
+
+---
+ electron/audio/DeepgramStreamingSTT.ts        |  5 +-
+ electron/audio/ElevenLabsStreamingSTT.ts      |  6 +-
+ electron/audio/NvidiaNimStreamingSTT.ts       |  3 +-
+ electron/audio/SonioxStreamingSTT.ts          |  5 +-
+ ...tReconnectJitterBounded2026_12_03.test.mjs | 75 +++++++++++++++++++
+ electron/utils/retry.ts                       | 14 ++--
+ 6 files changed, 96 insertions(+), 12 deletions(-)
+ create mode 100644 electron/audio/__tests__/SttReconnectJitterBounded2026_12_03.test.mjs
+
+diff --git a/electron/audio/DeepgramStreamingSTT.ts b/electron/audio/DeepgramStreamingSTT.ts
+index 981c48d9..187cd82a 100644
+--- a/electron/audio/DeepgramStreamingSTT.ts
++++ b/electron/audio/DeepgramStreamingSTT.ts
+@@ -14,6 +14,7 @@ import { RECOGNITION_LANGUAGES } from '../config/languages';
+ import { RealtimeSilenceTail } from './realtimeSilenceTail';
+ import { isEnglishOnlySttModel, sttModelRejectsLanguage, resolveSttModel } from './sttModelCatalog';
+ import { probeDeepgramHandshake, deepgramHandshakeVerdict } from './deepgramHandshakeProbe';
++import { jitterMs } from '../utils/retry';
+ 
+ const RECONNECT_BASE_DELAY_MS = 1000;
+ const RECONNECT_MAX_DELAY_MS = 30000;
+@@ -420,10 +421,10 @@ export class DeepgramStreamingSTT extends EventEmitter {
+             return;
+         }
+ 
+-        const delay = Math.min(
++        const delay = jitterMs(Math.min(
+             RECONNECT_BASE_DELAY_MS * Math.pow(2, this.reconnectAttempts),
+             RECONNECT_MAX_DELAY_MS
+-        );
++        ));
+         this.reconnectAttempts++;
+ 
+         console.log(`[DeepgramStreaming] Reconnecting in ${delay}ms (attempt ${this.reconnectAttempts}/${RECONNECT_MAX_ATTEMPTS})...`);
+diff --git a/electron/audio/ElevenLabsStreamingSTT.ts b/electron/audio/ElevenLabsStreamingSTT.ts
+index 7fe71da7..efb897d2 100644
+--- a/electron/audio/ElevenLabsStreamingSTT.ts
++++ b/electron/audio/ElevenLabsStreamingSTT.ts
+@@ -8,6 +8,7 @@ import { RECOGNITION_LANGUAGES } from '../config/languages';
+ import { streamingStttWsOptions } from './dnsHelpers';
+ import { RealtimeSilenceTail } from './realtimeSilenceTail';
+ import { ELEVENLABS_RT_MODEL } from './sttModelCatalog';
++import { jitterMs } from '../utils/retry';
+ 
+ const ELEVENLABS_WS_URL = 'wss://api.elevenlabs.io/v1/speech-to-text/realtime';
+ // Cap reconnect attempts so a flapping network can't drive an indefinite WS
+@@ -525,11 +526,12 @@ export class ElevenLabsStreamingSTT extends EventEmitter {
+             // shouldReconnect=true so a user-triggered restart still works.
+             // Mirrors the auth_error pattern at line ~317.
+             this.shouldReconnect = false;
+-            this.emit('error', new Error('ElevenLabsStreamingSTT: max reconnect attempts exceeded'));
++            // terminal: main shows "failed" (and sttFailover can move on) instead of "reconnecting" over a dead socket.
++            this.emit('error', Object.assign(new Error('ElevenLabsStreamingSTT: max reconnect attempts exceeded'), { terminal: true }));
+             return;
+         }
+ 
+-        const delay = Math.min(1000 * Math.pow(2, this.reconnectAttempts), 30000);
++        const delay = jitterMs(Math.min(1000 * Math.pow(2, this.reconnectAttempts), 30000));
+         this.reconnectAttempts++;
+ 
+         console.log(`[ElevenLabsStreaming] Reconnecting in ${delay}ms (attempt ${this.reconnectAttempts}/${RECONNECT_MAX_ATTEMPTS})...`);
+diff --git a/electron/audio/NvidiaNimStreamingSTT.ts b/electron/audio/NvidiaNimStreamingSTT.ts
+index 620357e0..3793379f 100644
+--- a/electron/audio/NvidiaNimStreamingSTT.ts
++++ b/electron/audio/NvidiaNimStreamingSTT.ts
+@@ -2,6 +2,7 @@ import { EventEmitter } from 'events';
+ import { RECOGNITION_LANGUAGES } from '../config/languages';
+ import { createNvcfStreamingRecognize } from './rivaProto';
+ import { RealtimeSilenceTail } from './realtimeSilenceTail';
++import { jitterMs } from '../utils/retry';
+ import {
+   DEFAULT_NVIDIA_NIM_STT_MODEL,
+   NVIDIA_NIM_STT_MODEL_CONFIG,
+@@ -233,7 +234,7 @@ export class NvidiaNimStreamingSTT extends EventEmitter {
+       this.emit('error', Object.assign(new Error('NvidiaNimStreamingSTT: max reconnect attempts exceeded'), { terminal: true }));
+       return;
+     }
+-    const delay = Math.min(RECONNECT_BASE_DELAY_MS * Math.pow(2, this.reconnectAttempts), RECONNECT_MAX_DELAY_MS);
++    const delay = jitterMs(Math.min(RECONNECT_BASE_DELAY_MS * Math.pow(2, this.reconnectAttempts), RECONNECT_MAX_DELAY_MS));
+     this.reconnectAttempts++;
+     console.log(`[NvidiaNimSTT] Reconnecting in ${delay}ms (attempt ${this.reconnectAttempts}/${RECONNECT_MAX_ATTEMPTS})...`);
+     this.reconnectTimer = setTimeout(() => {
+diff --git a/electron/audio/SonioxStreamingSTT.ts b/electron/audio/SonioxStreamingSTT.ts
+index d70789c6..5024a789 100644
+--- a/electron/audio/SonioxStreamingSTT.ts
++++ b/electron/audio/SonioxStreamingSTT.ts
+@@ -25,6 +25,7 @@ import { streamingStttWsOptions } from './dnsHelpers';
+ import { shouldReviveExhaustedReconnect, DEFAULT_REVIVE_COOLDOWN_MS } from './sttReconnectPolicy.mjs';
+ import { RealtimeSilenceTail } from './realtimeSilenceTail';
+ import { nextVoiceEpoch, runsByVoice } from './sttDiarization';
++import { jitterMs } from '../utils/retry';
+ 
+ const SONIOX_WEBSOCKET_URL = 'wss://stt-rt.soniox.com/transcribe-websocket';
+ 
+@@ -676,10 +677,10 @@ export class SonioxStreamingSTT extends EventEmitter {
+             return;
+         }
+ 
+-        const delay = Math.min(
++        const delay = jitterMs(Math.min(
+             RECONNECT_BASE_DELAY_MS * Math.pow(2, this.reconnectAttempts),
+             RECONNECT_MAX_DELAY_MS
+-        );
++        ));
+         this.reconnectAttempts++;
+ 
+         console.log(`[SonioxStreaming] Reconnecting in ${delay}ms (attempt ${this.reconnectAttempts}/${RECONNECT_MAX_ATTEMPTS})...`);
+diff --git a/electron/audio/__tests__/SttReconnectJitterBounded2026_12_03.test.mjs b/electron/audio/__tests__/SttReconnectJitterBounded2026_12_03.test.mjs
+new file mode 100644
+index 00000000..c34f947e
+--- /dev/null
++++ b/electron/audio/__tests__/SttReconnectJitterBounded2026_12_03.test.mjs
+@@ -0,0 +1,75 @@
++// Streaming STT reconnect ladders: exponential, capped at 30 s, JITTERED (the
++// mic and system-audio sockets of one meeting used to retry in lockstep and
++// every client of an outage reconnected on the same second), and the last
++// attempt ends in a TERMINAL error (ElevenLabs gave up silently: the overlay
++// kept saying "reconnecting" over a dead socket and sttFailover never fired).
++//
++// Run with: NATIVELY_CORE_SMOKE=1 node scripts/build-electron.js && node --test electron/audio/__tests__/SttReconnectJitterBounded2026_12_03.test.mjs
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import Module from 'node:module';
++import path from 'node:path';
++import { fileURLToPath, pathToFileURL } from 'node:url';
++
++const __dirname = path.dirname(fileURLToPath(import.meta.url));
++const distRoot = path.resolve(__dirname, '../../../dist-electron/electron/audio');
++const origLoad = Module._load;
++Module._load = function patchedLoad(request) {
++  if (request === 'electron') return { app: { getAppPath: () => '/tmp/fake-natively-app', isPackaged: false, isReady: () => false, getPath: () => '/tmp' } };
++  return origLoad.apply(this, arguments);
++};
++const load = async (f) => import(pathToFileURL(path.join(distRoot, f)).href);
++const { DeepgramStreamingSTT } = await load('DeepgramStreamingSTT.js');
++const { SonioxStreamingSTT } = await load('SonioxStreamingSTT.js');
++const { ElevenLabsStreamingSTT } = await load('ElevenLabsStreamingSTT.js');
++const { NvidiaNimStreamingSTT } = await load('NvidiaNimStreamingSTT.js');
++
++const providers = [
++  ['Deepgram', () => new DeepgramStreamingSTT('k'), { active: 'shouldReconnect' }],
++  ['Soniox', () => new SonioxStreamingSTT('k'), { active: 'shouldReconnect' }],
++  ['ElevenLabs', () => new ElevenLabsStreamingSTT('k'), { active: 'shouldReconnect' }],
++  ['NvidiaNim', () => new NvidiaNimStreamingSTT('k', undefined, () => ({ on() {}, write() {}, end() {} })), { active: 'active' }],
++];
++
++/** Run scheduleReconnect() at `attempts` with Math.random pinned; returns the armed delay (or null). */
++function armedDelay(make, flag, attempts, random) {
++  const stt = make();
++  stt.on('error', () => {});
++  stt[flag] = true;
++  stt.reconnectAttempts = attempts;
++  const realSetTimeout = globalThis.setTimeout;
++  const realRandom = Math.random;
++  let delay = null;
++  globalThis.setTimeout = (fn, ms) => { delay = ms; return { unref() {}, ref() {} }; };
++  Math.random = () => random;
++  try { stt.scheduleReconnect(); } finally { globalThis.setTimeout = realSetTimeout; Math.random = realRandom; }
++  return delay;
++}
++
++for (const [name, make, { active }] of providers) {
++  test(`${name}: backoff doubles to a 30 s cap, jittered inside [exp/2, exp]`, () => {
++    for (const attempts of [0, 1, 3, 5, 9]) {
++      const exp = Math.min(1000 * 2 ** attempts, 30_000);
++      const lo = armedDelay(make, active, attempts, 0);
++      const hi = armedDelay(make, active, attempts, 0.999999);
++      assert.ok(lo >= exp / 2 - 1 && lo <= exp, `attempt ${attempts}: low jitter ${lo} outside [${exp / 2}, ${exp}]`);
++      assert.ok(hi >= exp / 2 && hi <= exp, `attempt ${attempts}: high jitter ${hi} outside [${exp / 2}, ${exp}]`);
++      assert.ok(hi > lo, `attempt ${attempts}: no jitter (both ${lo})`);
++    }
++  });
++
++  test(`${name}: the attempt after the cap arms no timer and emits a terminal error`, () => {
++    const stt = make();
++    const errors = [];
++    stt.on('error', (e) => errors.push(e));
++    stt[active] = true;
++    stt.reconnectAttempts = 10;
++    const realSetTimeout = globalThis.setTimeout;
++    let armed = 0;
++    globalThis.setTimeout = (fn, ms) => { armed++; return { unref() {}, ref() {} }; };
++    try { stt.scheduleReconnect(); } finally { globalThis.setTimeout = realSetTimeout; }
++    assert.equal(armed, 0);
++    assert.equal(errors.length, 1);
++    assert.equal(errors[0].terminal, true, 'main must show "failed", not "reconnecting"');
++  });
++}
+diff --git a/electron/utils/retry.ts b/electron/utils/retry.ts
+index a0ec973e..77a29b3f 100644
+--- a/electron/utils/retry.ts
++++ b/electron/utils/retry.ts
+@@ -52,15 +52,19 @@ export function parseRetryAfterMs(value: string | null | undefined, now = Date.n
+ }
+ 
+ /**
+- * attempt 0 -> ~baseMs, doubling up to maxMs. Equal jitter: the wait lands in
+- * [exp/2, exp], so concurrent clients (mic + system channel, many installs)
+- * spread out but a reconnect can never spin at 0 ms. Never exceeds maxMs.
++ * Equal jitter: the wait lands in [exp/2, exp], so concurrent clients (mic +
++ * system channel, many installs after one outage) spread out but a reconnect
++ * can never spin at ~0 ms. Never exceeds `exp`.
+  */
+-export function backoffDelayMs(attempt: number, baseMs: number, maxMs: number, random: () => number = Math.random): number {
+-  const exp = Math.min(maxMs, baseMs * 2 ** Math.max(0, attempt));
++export function jitterMs(exp: number, random: () => number = Math.random): number {
+   return Math.round(exp / 2 + (exp / 2) * random());
+ }
+ 
++/** attempt 0 -> ~baseMs, doubling up to maxMs, jittered. Never exceeds maxMs. */
++export function backoffDelayMs(attempt: number, baseMs: number, maxMs: number, random: () => number = Math.random): number {
++  return jitterMs(Math.min(maxMs, baseMs * 2 ** Math.max(0, attempt)), random);
++}
++
+ function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+   return new Promise((resolve, reject) => {
+     if (signal?.aborted) return reject(signal.reason);

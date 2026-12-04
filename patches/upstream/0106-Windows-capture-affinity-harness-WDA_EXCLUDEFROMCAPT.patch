@@ -1,0 +1,282 @@
+From 4d6e9e453e54cd0ba100197eb7005d65f61673d1 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 02:07:36 -0500
+Subject: [PATCH 106/130] Windows capture-affinity harness
+ (WDA_EXCLUDEFROMCAPTURE + WS_EX_TOOLWINDOW) in release workflow
+
+---
+ .github/workflows/release-windows.yml       |   3 +
+ CHANGELOG.md                                |   1 +
+ docs/audit/2026-12-03-gates-round1.md       |  11 ++
+ package.json                                |   5 +-
+ scripts/__tests__/packaging-config.test.mjs |   1 +
+ scripts/__tests__/windowsAffinity.test.mjs  |  28 +++++
+ scripts/lib/windows-affinity.mjs            |  24 +++++
+ tests/capture/windows-affinity.check.mjs    | 112 ++++++++++++++++++++
+ 8 files changed, 183 insertions(+), 2 deletions(-)
+ create mode 100644 scripts/__tests__/windowsAffinity.test.mjs
+ create mode 100644 scripts/lib/windows-affinity.mjs
+ create mode 100644 tests/capture/windows-affinity.check.mjs
+
+diff --git a/.github/workflows/release-windows.yml b/.github/workflows/release-windows.yml
+index 59f68c33..3ac9b7d2 100644
+--- a/.github/workflows/release-windows.yml
++++ b/.github/workflows/release-windows.yml
+@@ -83,6 +83,9 @@ jobs:
+           npm run build:native
+           node scripts/verify-native-arch.js
+ 
++      - name: Verify capture exclusion (Win32 affinity + toolwindow)
++        run: npm run test:capture:win
++
+       - name: Package NSIS setup + portable exe
+         env:
+           CSC_LINK: ${{ secrets.CSC_LINK }}
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index b3c98dda..d8f165bf 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -7,6 +7,7 @@
+ - **Per-meeting AI budget** — `sessionTokenCap` (or `NATIVELY_SESSION_TOKEN_CAP`) caps the estimated tokens one meeting may spend. Once reached, automatic and manual AI calls are refused in the main process instead of billed. 0/unset keeps today's unlimited behavior; the ledger is readable over `get-session-budget`.
+ - **Zod IPC validation** — `set-model`, `open-external`, `set-app-api-key` and `set-setting` parse their renderer argument with shared schemas (bounded model id; https / macOS-settings URL only; bounded key with no control characters) before the main process uses it.
+ - **First-run BYOK path** — the welcome screen now offers “Use my own API keys”, which opens Settings › AI Providers and finishes onboarding, so a fresh install can be set up without a `.env` file or a plan.
++- **Windows capture-affinity check** — `npm run test:capture:win` reads `GetWindowDisplayAffinity` back from the OS (protected 0x11/0x01, control/off 0) and verifies `WS_EX_TOOLWINDOW` on a skipTaskbar window; the Windows release workflow runs it on a real host.
+ - **macOS stealth-state check** — `npm run test:stealth:mac` boots the real app in Undetectable mode and verifies from the OS side that it is an accessory app (no Dock tile, not in Cmd-Tab), that every window title is the stealth alias, and that no brand name leaks.
+ - **Windows installer workflow** — `.github/workflows/release-windows.yml` builds the NSIS setup and portable `.exe` on a Windows host; the macOS workflow already produces the signed, notarized DMG.
+ - **Vexl bundle id** — `build.appId` (and the Windows AUMID, TCC repair id and Homebrew zap paths) is now `ai.vexl.assistant`, no longer the `com.apple.corespeechd` stealth alias. Stored keys survive (safeStorage is keyed by app name); macOS may ask for screen/mic permission once more after the identifier change.
+diff --git a/docs/audit/2026-12-03-gates-round1.md b/docs/audit/2026-12-03-gates-round1.md
+index 18d55bb7..2754effd 100644
+--- a/docs/audit/2026-12-03-gates-round1.md
++++ b/docs/audit/2026-12-03-gates-round1.md
+@@ -59,6 +59,17 @@ step with the source and the i18n scan now understands brand-bearing strings.
+ - Still not proven: a live packet capture of a *packaged* build (the dev boot
+   above covers the same main-process call sites).
+ 
++## Windows capture exclusion (code-level, CI)
++
++`tests/capture/windows-affinity.check.mjs` (run by `npm run test:capture:win`,
++and by the Windows release workflow on a real Windows host) creates a control
++and a protected window, then reads the Win32 flag back with
++`GetWindowDisplayAffinity`: protected must report `WDA_EXCLUDEFROMCAPTURE`
++(0x11) or `WDA_MONITOR` (0x01), control/off must report 0, and a `skipTaskbar`
++window must carry `WS_EX_TOOLWINDOW`. Pure parsing is covered by
++`windowsAffinity` 3/3. This is the Windows half of gate 3; running it needs a
++Windows host (the workflow does).
++
+ ## Packaging identity
+ 
+ A real `electron-builder --mac --dir` run (icon overridden because this machine
+diff --git a/package.json b/package.json
+index cfa42e8b..f68ecf69 100644
+--- a/package.json
++++ b/package.json
+@@ -141,12 +141,13 @@
+     "test:diagram:overlay": "node tests/diagram/overlay-stream.check.mjs",
+     "test:diagram:live": "npm run build:electron && cross-env RUN_DIAGRAM_LIVE=1 ELECTRON_RUN_AS_NODE=1 electron tests/diagram/live-deepseek.cjs && node tests/diagram/live-replay.check.mjs",
+     "lint": "eslint scripts electron tests benchmarks src/lib --max-warnings=0",
+-    "verify:gates": "npm run typecheck:ts7 && npm run typecheck:electron && npm run lint && npm run verify:privacy && npm run verify:outbound && npm test && npm run test:lib && npm run test:components && npm run test:scripts && npm run test:crash && npm run test:stealth:mac",
++    "verify:gates": "npm run typecheck:ts7 && npm run typecheck:electron && npm run lint && npm run verify:privacy && npm run verify:outbound && npm test && npm run test:lib && npm run test:components && npm run test:scripts && npm run test:crash && npm run test:stealth:mac && npm run test:capture:win",
+     "verify:privacy": "node scripts/verify-privacy-gates.mjs --repo",
+     "verify:outbound": "node scripts/verify-outbound-hosts.mjs",
+     "test:crash": "cross-env NATIVELY_CORE_SMOKE=1 npm run build:electron && node scripts/run-electron-check.mjs tests/crash/crash-restore.check.mjs",
+     "audit:egress": "node scripts/audit-runtime-egress.mjs",
+-    "test:stealth:mac": "node scripts/verify-macos-stealth.mjs --seconds=60"
++    "test:stealth:mac": "node scripts/verify-macos-stealth.mjs --seconds=60",
++    "test:capture:win": "cross-env NATIVELY_CORE_SMOKE=1 npm run build:electron && node scripts/run-electron-check.mjs tests/capture/windows-affinity.check.mjs"
+   },
+   "build": {
+     "generateUpdatesFilesForAllChannels": true,
+diff --git a/scripts/__tests__/packaging-config.test.mjs b/scripts/__tests__/packaging-config.test.mjs
+index ef9c108f..eaf8cf87 100644
+--- a/scripts/__tests__/packaging-config.test.mjs
++++ b/scripts/__tests__/packaging-config.test.mjs
+@@ -40,6 +40,7 @@ test('both installers have a release workflow', () => {
+   assert.match(win, /premium/);
+   assert.match(mac, /verify-packaged-identity\.mjs --app/);
+   assert.match(win, /verify-packaged-identity\.mjs --exe/);
++  assert.match(win, /test:capture:win/);
+   // The Windows installer must be the same two targets package.json declares.
+   const targets = (pkg.build?.win?.target ?? []).map((t) => (typeof t === 'string' ? t : t.target));
+   assert.deepEqual(targets, ['nsis', 'portable']);
+diff --git a/scripts/__tests__/windowsAffinity.test.mjs b/scripts/__tests__/windowsAffinity.test.mjs
+new file mode 100644
+index 00000000..52160292
+--- /dev/null
++++ b/scripts/__tests__/windowsAffinity.test.mjs
+@@ -0,0 +1,28 @@
++// Pure parsing for the Windows capture-exclusion harness.
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import {
++  parseProbeOutput, isCaptureExcluded,
++  WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR, WDA_NONE, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE,
++} from '../lib/windows-affinity.mjs';
++
++test('the PowerShell probe line is parsed into flags', () => {
++  const p = parseProbeOutput('True|17|128\n');
++  assert.equal(p.ok, true);
++  assert.equal(p.affinity, WDA_EXCLUDEFROMCAPTURE);
++  assert.equal(p.hasToolWindow, true);
++  assert.equal(p.hasNoActivate, false);
++});
++
++test('NOACTIVATE and TOOLWINDOW are read from the ex-style', () => {
++  const p = parseProbeOutput(`True|0|${WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE}`);
++  assert.equal(p.hasToolWindow, true);
++  assert.equal(p.hasNoActivate, true);
++});
++
++test('capture exclusion accepts both documented values', () => {
++  assert.equal(isCaptureExcluded(WDA_EXCLUDEFROMCAPTURE), true);
++  assert.equal(isCaptureExcluded(WDA_MONITOR), true);
++  assert.equal(isCaptureExcluded(WDA_NONE), false);
++  assert.equal(isCaptureExcluded(0x10), false);
++});
+diff --git a/scripts/lib/windows-affinity.mjs b/scripts/lib/windows-affinity.mjs
+new file mode 100644
+index 00000000..fa0b0e49
+--- /dev/null
++++ b/scripts/lib/windows-affinity.mjs
+@@ -0,0 +1,24 @@
++// Pure Win32 helpers shared by the Windows capture-exclusion harness and its
++// tests. Values are from wingdi.h / winuser.h.
++export const WDA_NONE = 0x0;
++export const WDA_MONITOR = 0x1;
++export const WDA_EXCLUDEFROMCAPTURE = 0x11;
++export const WS_EX_TOOLWINDOW = 0x00000080;
++export const WS_EX_NOACTIVATE = 0x08000000;
++
++/** Parse the one-line output of the PowerShell probe: "ok|affinity|exstyle". */
++export function parseProbeOutput(text) {
++  const [ok, affinity, exstyle] = String(text).trim().split('|');
++  return {
++    ok: String(ok).toLowerCase() === 'true' || String(ok) === '1',
++    affinity: Number(affinity),
++    exstyle: Number(exstyle),
++    hasToolWindow: (Number(exstyle) & WS_EX_TOOLWINDOW) !== 0,
++    hasNoActivate: (Number(exstyle) & WS_EX_NOACTIVATE) !== 0,
++  };
++}
++
++/** True when the window is excluded from capture on the current Windows build. */
++export function isCaptureExcluded(affinity) {
++  return affinity === WDA_EXCLUDEFROMCAPTURE || affinity === WDA_MONITOR;
++}
+diff --git a/tests/capture/windows-affinity.check.mjs b/tests/capture/windows-affinity.check.mjs
+new file mode 100644
+index 00000000..db71a49b
+--- /dev/null
++++ b/tests/capture/windows-affinity.check.mjs
+@@ -0,0 +1,112 @@
++// Windows capture-exclusion harness (gate 3, Windows half).
++//
++// Creates a CONTROL and a PROTECTED BrowserWindow, applies Electron's
++// setContentProtection(true) (the documented wrapper for
++// SetWindowDisplayAffinity), and reads the Win32 flag back from the OS:
++//   • protected → WDA_EXCLUDEFROMCAPTURE (0x11) or WDA_MONITOR (0x01)
++//   • control   → WDA_NONE
++//   • protection off → WDA_NONE again
++//   • a skipTaskbar window carries WS_EX_TOOLWINDOW (Alt+Tab/Taskbar absence)
++//
++// Run in the real Electron binary:  npm run test:capture:win
++// Exit 0 = PASS or skipped off-Windows; 1 = a real flag failure; 2 = setup.
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import { execFileSync } from 'node:child_process';
++import { isCaptureExcluded, WDA_NONE, WS_EX_TOOLWINDOW } from '../../scripts/lib/windows-affinity.mjs';
++
++const SKIP = process.platform !== 'win32';
++const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++
++function probe(hwndBuffer) {
++  const hwnd = hwndBuffer.readBigUInt64LE ? hwndBuffer.readBigUInt64LE(0) : hwndBuffer.readUInt32LE(0);
++  const script = path.join(os.tmpdir(), `vexl-affinity-${process.pid}.ps1`);
++  fs.writeFileSync(script, `param([long]$Hwnd)
++Add-Type @"
++using System;
++using System.Runtime.InteropServices;
++public static class W {
++  [DllImport("user32.dll")] public static extern bool GetWindowDisplayAffinity(IntPtr hWnd, out uint dwAffinity);
++  [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
++}
++"@
++$aff = 0
++$ok = [W]::GetWindowDisplayAffinity([IntPtr]$Hwnd, [ref]$aff)
++$ex = [W]::GetWindowLongPtr([IntPtr]$Hwnd, -20).ToInt64()
++Write-Output ("{0}|{1}|{2}" -f $ok, $aff, $ex)
++`);
++  try {
++    const out = execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Hwnd', String(hwnd)], { encoding: 'utf8' });
++    return { raw: out };
++  } finally {
++    try { fs.rmSync(script, { force: true }); } catch { /* best-effort */ }
++  }
++}
++
++async function run() {
++  const electron = await import('electron');
++  const api = electron.default ?? electron;
++  const { app, BrowserWindow } = api;
++  const { parseProbeOutput } = await import('../../scripts/lib/windows-affinity.mjs');
++
++  const make = async (x, protect, skipTaskbar) => {
++    const win = new BrowserWindow({
++      x, y: 80, width: 240, height: 160, show: false, frame: false,
++      alwaysOnTop: true, skipTaskbar, focusable: false,
++      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
++    });
++    await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent('<!doctype html><body style="margin:0;background:#1b3b78"></body>'));
++    if (protect) win.setContentProtection(true);
++    win.showInactive();
++    await sleep(600);
++    return win;
++  };
++
++  const control = await make(80, false, true);
++  const protectedWin = await make(400, true, true);
++  const errors = [];
++  try {
++    const controlProbe = parseProbeOutput(probe(control.getNativeWindowHandle()).raw);
++    const protectedProbe = parseProbeOutput(probe(protectedWin.getNativeWindowHandle()).raw);
++    if (!controlProbe.ok || !protectedProbe.ok) errors.push('GetWindowDisplayAffinity failed');
++    if (controlProbe.affinity !== WDA_NONE) errors.push(`control affinity ${controlProbe.affinity}, want 0`);
++    if (!isCaptureExcluded(protectedProbe.affinity)) errors.push(`protected affinity ${protectedProbe.affinity}, want 0x11/0x01`);
++    if (!protectedProbe.hasToolWindow) errors.push('skipTaskbar window lacks WS_EX_TOOLWINDOW');
++    if (!controlProbe.hasToolWindow) errors.push('control skipTaskbar window lacks WS_EX_TOOLWINDOW');
++    console.log(`control affinity=0x${controlProbe.affinity.toString(16)} ex=0x${controlProbe.exstyle.toString(16)}`);
++    console.log(`protected affinity=0x${protectedProbe.affinity.toString(16)} ex=0x${protectedProbe.exstyle.toString(16)}`);
++
++    protectedWin.setContentProtection(false);
++    await sleep(400);
++    const offProbe = parseProbeOutput(probe(protectedWin.getNativeWindowHandle()).raw);
++    if (offProbe.affinity !== WDA_NONE) errors.push(`protection off affinity ${offProbe.affinity}, want 0`);
++    console.log(`protection off affinity=0x${offProbe.affinity.toString(16)}`);
++
++    if (errors.length) {
++      console.error(`FAIL:\n  - ${errors.join('\n  - ')}`);
++      app.exit(1);
++      return;
++    }
++    console.log('PASS: setContentProtection sets WDA_EXCLUDEFROMCAPTURE; skipTaskbar sets WS_EX_TOOLWINDOW.');
++    app.exit(0);
++  } catch (e) {
++    console.error('INCONCLUSIVE:', e?.stack || e);
++    app.exit(2);
++  } finally {
++    for (const w of [control, protectedWin]) { try { if (!w.isDestroyed()) w.destroy(); } catch { /* gone */ } }
++  }
++}
++
++if (SKIP) {
++  console.log(`[capture:win] skipped on ${process.platform}`);
++  process.exit(0);
++}
++
++const electron = await import('electron');
++const api = electron.default ?? electron;
++if (!api?.app) {
++  console.error('Run in Electron: npm run test:capture:win');
++  process.exit(2);
++}
++api.app.whenReady().then(run).catch((e) => { console.error(e); api.app.exit(2); });

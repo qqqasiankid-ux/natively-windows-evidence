@@ -1,0 +1,48 @@
+From b6cc2f9de740d91ea8d5b83743957374d7fd44ae Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:23:19 -0500
+Subject: [PATCH 014/130] Fix computeThumbnailCrop: a selection overhanging the
+ left/top edge returned a non-empty crop of the wrong region; non-finite input
+ now yields an empty crop
+
+---
+ electron/ScreenshotHelper.ts | 17 +++++++++++++++--
+ 1 file changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/electron/ScreenshotHelper.ts b/electron/ScreenshotHelper.ts
+index 9253e4e6..087bdbf8 100644
+--- a/electron/ScreenshotHelper.ts
++++ b/electron/ScreenshotHelper.ts
+@@ -141,6 +141,13 @@ export function computeThumbnailCrop(
+   displayBounds: Electron.Rectangle,
+   areaAbs: Electron.Rectangle
+ ): { x: number; y: number; width: number; height: number } {
++  // A non-finite number anywhere would propagate NaN past every `<= 0` guard
++  // downstream (NaN <= 0 is false) and read as a valid crop. Empty instead: the
++  // caller fails loudly on a zero-size crop.
++  const inputs = [sourceSize.width, sourceSize.height, displayBounds.x, displayBounds.y, displayBounds.width, displayBounds.height,
++    areaAbs.x, areaAbs.y, areaAbs.width, areaAbs.height];
++  if (!inputs.every(Number.isFinite)) return { x: 0, y: 0, width: 0, height: 0 };
++
+   // Ratio between thumbnail pixels and logical display units. Derived from the
+   // real returned size — NOT assumed from scaleFactor — so a 1× thumbnail and a
+   // native-2× thumbnail both map correctly.
+@@ -166,10 +173,16 @@ export function computeThumbnailCrop(
+   // (not just Math.max(0, ...)) is what prevents cropX + width from ever exceeding
+   // the image: once the origin is clamped, the remaining width/height are derived
+   // FROM the clamped origin so they can only ever shrink, never go negative.
++  // A selection that hangs over the LEFT/TOP edge (a neighbouring monitor sits
++  // there, or the area was dragged off-screen) loses the overhang from its size
++  // as well as its origin: clamping only the origin to 0 kept the full width and
++  // returned a non-empty crop of the WRONG region.
++  const overhangX = Math.max(0, -rawX);
++  const overhangY = Math.max(0, -rawY);
+   const x = Math.round(Math.max(0, Math.min(rawX, sourceSize.width)));
+   const y = Math.round(Math.max(0, Math.min(rawY, sourceSize.height)));
+-  const width = Math.round(Math.max(0, Math.min(rawWidth, sourceSize.width - x)));
+-  const height = Math.round(Math.max(0, Math.min(rawHeight, sourceSize.height - y)));
++  const width = Math.round(Math.max(0, Math.min(rawWidth - overhangX, sourceSize.width - x)));
++  const height = Math.round(Math.max(0, Math.min(rawHeight - overhangY, sourceSize.height - y)));
+ 
+   return { x, y, width, height };
+ }

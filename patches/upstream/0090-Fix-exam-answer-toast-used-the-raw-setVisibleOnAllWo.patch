@@ -1,0 +1,33 @@
+From 3544724dcaac62f8305c198dee0f4b81344c5e40 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:28:47 -0500
+Subject: [PATCH 090/130] Fix: exam-answer toast used the raw
+ setVisibleOnAllWorkspaces, which flips the macOS activation policy (Dock tile
+ appears in undetectable mode); use setVisibleOnAllWorkspacesKeepingDock
+
+---
+ electron/main.ts | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/electron/main.ts b/electron/main.ts
+index cbdfac05..5ca55bd8 100644
+--- a/electron/main.ts
++++ b/electron/main.ts
+@@ -1538,6 +1538,7 @@ import { DEFAULT_MEETING_SURFACE, planMeetingStart, planMeetingResume, planNotes
+ import { resumeMetadata, resumedChatFrom, type ResumeBase } from './services/meeting/meetingResume'
+ import { isDefaultMeetingTitle } from './MeetingPersistence'
+ import {
++  setVisibleOnAllWorkspacesKeepingDock,
+   shouldPromoteToRegularAtStartup,
+   planDisguiseTitleWrites,
+   DOCK_ENFORCE_INTERVAL_MS,
+@@ -10963,7 +10964,8 @@ export class AppState {
+       });
+       toast.setIgnoreMouseEvents(true);
+       toast.setContentProtection(true);
+-      toast.setVisibleOnAllWorkspaces(true);
++      // Not the raw call: it flips the macOS activation policy (Dock tile) — see utils/macDockPolicy.ts.
++      setVisibleOnAllWorkspacesKeepingDock(toast, true, false);
+       toast.setAlwaysOnTop(true, 'screen-saver');
+       const escaped = short.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/\n/g, '<br>');
+       const html = `<html><body style="margin:0;background:rgba(0,0,0,0.88);border-radius:12px;padding:14px 18px;font:bold 20px/1.35 -apple-system,sans-serif;color:#fff;overflow:hidden;user-select:none;-webkit-font-smoothing:antialiased;">${escaped}</body></html>`;

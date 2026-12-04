@@ -1,0 +1,271 @@
+From fe087081a287df5d9147ddf035eba55f91ed0601 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 14:33:15 -0500
+Subject: [PATCH 050/130] HF model downloader: idle (stall) timeout on the
+ response body; a stalled attempt is a typed DownloadStalledError and resumes
+ from the .part instead of hanging until cancel
+
+---
+ .../extensions/HuggingFaceModelDownloader.ts  |  42 ++++-
+ ...gingFaceDownloaderStall2026_12_03.test.mjs | 155 ++++++++++++++++++
+ 2 files changed, 193 insertions(+), 4 deletions(-)
+ create mode 100644 electron/services/extensions/__tests__/HuggingFaceDownloaderStall2026_12_03.test.mjs
+
+diff --git a/electron/services/extensions/HuggingFaceModelDownloader.ts b/electron/services/extensions/HuggingFaceModelDownloader.ts
+index 015093c1..f1ae7feb 100644
+--- a/electron/services/extensions/HuggingFaceModelDownloader.ts
++++ b/electron/services/extensions/HuggingFaceModelDownloader.ts
+@@ -34,12 +34,15 @@ import { pipeline } from 'stream/promises';
+ import { Readable } from 'stream';
+ import type { ExtensionModel } from './ExtensionManifest';
+ import type { ModelDownloader } from './ModelStore';
++import { idleWatchdog } from '../../audio/whisper/parakeet/downloadFiles';
+ 
+ const HF_API = 'https://huggingface.co/api/models';
+ const HF_HOST = 'huggingface.co';
+ const METADATA_TIMEOUT_MS = 20_000;
+-/** Time allowed for the response HEADERS. The body itself is not on a clock. */
++/** Time allowed for the response HEADERS. The body is not on this clock; it has the idle window below. */
+ const CONNECT_TIMEOUT_MS = 30_000;
++/** A body that delivers nothing for this long is dead. Not a cap on the file: a slow link that keeps delivering is fine. */
++const BODY_IDLE_TIMEOUT_MS = 60_000;
+ const MAX_RESUME_ATTEMPTS = 3;
+ /** Waits between tries at moving a finished download into place while the old file is held open. */
+ const COMMIT_RETRY_DELAYS_MS = [150, 400, 1000];
+@@ -54,6 +57,14 @@ class CommitFailedError extends Error {
+   }
+ }
+ 
++/** The response body went silent for the idle window. The `.part` is kept; download() resumes from it. */
++class DownloadStalledError extends Error {
++  constructor(message: string) {
++    super(message);
++    this.name = 'DownloadStalledError';
++  }
++}
++
+ export interface HuggingFaceDownloaderOptions {
+   fetchImpl?: typeof fetch;
+   /** Optional token for gated repos. Sent as a bearer header, never in a URL. */
+@@ -311,7 +322,8 @@ export class HuggingFaceModelDownloader implements ModelDownloader {
+ 
+   /**
+    * One attempt. Appends to `partPath` when the server honours the range, and
+-   * truncates when it does not.
++   * truncates when it does not. A body that goes silent is aborted and reported
++   * as a DownloadStalledError (not a user cancel), so download() resumes it.
+    */
+   private async fetchInto(
+     url: string,
+@@ -320,6 +332,26 @@ export class HuggingFaceModelDownloader implements ModelDownloader {
+     signal: AbortSignal,
+     onBytes: (receivedTotal: number) => void,
+     onTotal: (total: number) => void,
++  ): Promise<void> {
++    const idle = idleWatchdog(BODY_IDLE_TIMEOUT_MS);
++    try {
++      await this.fetchIntoWatched(url, partPath, resumeFrom, signal, onBytes, onTotal, idle);
++    } catch (e) {
++      if (idle.signal.aborted && !signal.aborted) throw new DownloadStalledError(errText(idle.signal.reason));
++      throw e;
++    } finally {
++      idle.stop();
++    }
++  }
++
++  private async fetchIntoWatched(
++    url: string,
++    partPath: string,
++    resumeFrom: number,
++    signal: AbortSignal,
++    onBytes: (receivedTotal: number) => void,
++    onTotal: (total: number) => void,
++    idle: ReturnType<typeof idleWatchdog>,
+   ): Promise<void> {
+     const doFetch = this.options.fetchImpl ?? fetch;
+     const headers = this.headers();
+@@ -342,12 +374,13 @@ export class HuggingFaceModelDownloader implements ModelDownloader {
+ 
+     let res: Response;
+     try {
+-      res = await doFetch(url, { headers, signal: AbortSignal.any([signal, connectController.signal]) });
++      res = await doFetch(url, { headers, signal: AbortSignal.any([signal, connectController.signal, idle.signal]) });
+     } finally {
+       // Headers are in (or the request failed). Either way the body is no longer
+-      // on this clock; only the caller's own signal can stop it now.
++      // on this clock; only the caller's own signal and the idle window can stop it now.
+       clearTimeout(connectTimer);
+     }
++    idle.touch(); // the body's window starts when the headers land
+ 
+     if (res.status === 416) {
+       // "Range not satisfiable": the .part is at least as long as the file. It is
+@@ -381,6 +414,7 @@ export class HuggingFaceModelDownloader implements ModelDownloader {
+     const counter = new TransformStream<Uint8Array, Uint8Array>({
+       transform(chunk, controller) {
+         received += chunk.byteLength;
++        idle.touch();
+         onBytes(received);
+         controller.enqueue(chunk);
+       },
+diff --git a/electron/services/extensions/__tests__/HuggingFaceDownloaderStall2026_12_03.test.mjs b/electron/services/extensions/__tests__/HuggingFaceDownloaderStall2026_12_03.test.mjs
+new file mode 100644
+index 00000000..abba2405
+--- /dev/null
++++ b/electron/services/extensions/__tests__/HuggingFaceDownloaderStall2026_12_03.test.mjs
+@@ -0,0 +1,155 @@
++// HuggingFaceModelDownloader: the response BODY had no idle (stall) timeout, so a
++// connection that went silent after the headers hung until the user cancelled; and a
++// disk write finishing after the stream was destroyed raised an uncaughtException.
++//
++// Run with: NATIVELY_CORE_SMOKE=1 node scripts/build-electron.js && node --test electron/services/extensions/__tests__/HuggingFaceDownloaderStall2026_12_03.test.mjs
++import { test, mock } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import { createRequire } from 'node:module';
++import { fileURLToPath } from 'node:url';
++
++const __dirname = path.dirname(fileURLToPath(import.meta.url));
++const require = createRequire(import.meta.url);
++const { HuggingFaceModelDownloader } = require(
++  path.resolve(__dirname, '../../../../dist-electron/electron/services/extensions/HuggingFaceModelDownloader.js'),
++);
++
++const realSetTimeout = globalThis.setTimeout;
++const sleep = (ms) => new Promise((r) => realSetTimeout(r, ms));
++const within = (ms, p) => Promise.race([p, sleep(ms).then(() => { throw new Error(`still pending after ${ms}ms`); })]);
++
++const MODEL = {
++  key: 'm', format: 'onnx', source: 'huggingface', repo: 'o/n', repoPath: 'm.bin', file: 'm.bin',
++  approxBytes: 100, sha256: null,
++  license: { spdx: 'MIT', url: 'https://x', redistributable: true, commercialUseRestricted: false, requiresAcknowledgement: false },
++};
++const REV = 'a'.repeat(40); // a pinned revision skips the metadata lookup
++const logger = { info: () => {}, warn: () => {} };
++
++/** A body that delivers `chunk` and then goes silent; it errors when the request signal aborts. */
++function stallingResponse(chunk, init, { status = 200, total = 100 } = {}) {
++  return {
++    ok: true,
++    status,
++    headers: { get: (k) => (k.toLowerCase() === 'content-length' ? String(total) : null) },
++    body: new ReadableStream({
++      start(controller) {
++        if (chunk) controller.enqueue(new Uint8Array(chunk));
++        init?.signal?.addEventListener('abort', () => { try { controller.error(init.signal.reason); } catch { /* closed */ } }, { once: true });
++      },
++    }),
++  };
++}
++
++function tmp() { return fs.mkdtempSync(path.join(os.tmpdir(), 'natively-hf-stall-')); }
++
++/** Advance the (mocked) clock one idle window at a time until `done` settles; `ready` gates the first tick. */
++async function driveClock(done, ready = async () => {}) {
++  await ready();
++  let settled = false;
++  const guarded = done.then((v) => { settled = true; return v; }, (e) => { settled = true; throw e; });
++  guarded.catch(() => {});
++  for (let i = 0; i < 12 && !settled; i++) {
++    await sleep(20);
++    mock.timers.tick(60_000);
++  }
++  return guarded;
++}
++
++test('a body that goes silent is aborted after the idle window, then resumed from the partial', async () => {
++  const dir = tmp();
++  const dest = path.join(dir, MODEL.file);
++  const ranges = [];
++  const dl = new HuggingFaceModelDownloader({
++    logger,
++    fetchImpl: async (_url, init) => {
++      ranges.push(init?.headers?.Range ?? null);
++      if (ranges.length === 1) return stallingResponse(Buffer.from('hello '), init); // then silence
++      return {
++        ok: true, status: 206, headers: { get: (k) => (k.toLowerCase() === 'content-length' ? '5' : null) },
++        body: new ReadableStream({ start(c) { c.enqueue(new Uint8Array(Buffer.from('model'))); c.close(); } }),
++      };
++    },
++  });
++  mock.timers.enable({ apis: ['setTimeout'] });
++  try {
++    const partSize = () => { try { return fs.statSync(`${dest}.part`).size; } catch { return 0; } };
++    await within(5000, driveClock(
++      dl.download({ ...MODEL, revision: REV }, dest, () => {}, new AbortController().signal),
++      async () => { while (partSize() < 6) await sleep(5); }, // the first chunk is on disk before the stall
++    ));
++    assert.deepEqual(ranges, [null, 'bytes=6-'], 'the stalled attempt must be followed by a Range resume');
++    assert.equal(fs.readFileSync(dest, 'utf8'), 'hello model');
++  } finally {
++    mock.timers.reset();
++    await sleep(100);
++    fs.rmSync(dir, { recursive: true, force: true });
++  }
++});
++
++test('a body that stalls on every attempt ends in a typed DownloadStalledError, bounded, handle closed', async () => {
++  const dir = tmp();
++  const dest = path.join(dir, MODEL.file);
++  let attempts = 0;
++  const dl = new HuggingFaceModelDownloader({
++    logger,
++    fetchImpl: async (_url, init) => { attempts++; return stallingResponse(Buffer.from('ab'), init); },
++  });
++  mock.timers.enable({ apis: ['setTimeout'] });
++  try {
++    const outcome = await within(5000, driveClock(
++      dl.download({ ...MODEL, revision: REV }, dest, () => {}, new AbortController().signal).then(() => 'resolved', (e) => e),
++    ));
++    assert.ok(outcome instanceof Error, `expected a rejection, got ${outcome}`);
++    assert.equal(outcome.name, 'DownloadStalledError');
++    assert.match(outcome.message, /no data/i);
++    assert.ok(attempts <= 3, `retries must stay bounded, saw ${attempts}`);
++    assert.ok(!fs.existsSync(dest), 'nothing may appear at the real path');
++  } finally {
++    mock.timers.reset();
++    await sleep(100); // an fs.open still in the threadpool must not land in a deleted directory
++    fs.rmSync(dir, { recursive: true, force: true });
++  }
++});
++
++test('a user cancel while a disk write is in flight is "cancelled", not an uncaught exception', async () => {
++  // destroy() while fs.write is pending makes the write's completion raise
++  // ERR_STREAM_DESTROYED on a stream nobody listens to (eb4e9a3). Forced by
++  // holding fs.write's completion until after the abort.
++  const dir = tmp();
++  const dest = path.join(dir, MODEL.file);
++  const uncaught = [];
++  const onUncaught = (e) => uncaught.push(e);
++  process.on('uncaughtException', onUncaught);
++  const realWrite = fs.write;
++  let release = null;
++  fs.write = function (fd, ...rest) {
++    const cb = rest.pop();
++    realWrite.call(fs, fd, ...rest, (...r) => { if (!release) release = () => cb(...r); else cb(...r); });
++  };
++  const user = new AbortController();
++  const dl = new HuggingFaceModelDownloader({
++    logger,
++    fetchImpl: async (_url, init) => stallingResponse(Buffer.from('0123456789'), init),
++  });
++  try {
++    const done = dl.download({ ...MODEL, revision: REV }, dest, () => {}, user.signal).then(() => 'resolved', (e) => e);
++    for (let i = 0; i < 400 && !release; i++) await sleep(10);
++    assert.ok(release, 'precondition: the first chunk is being written to disk');
++    user.abort();
++    await sleep(50);
++    release(); // the write completes into a destroyed stream
++    const outcome = await within(3000, done);
++    assert.ok(outcome instanceof Error && /cancelled/.test(outcome.message), `unexpected outcome: ${outcome}`);
++    await sleep(150);
++    assert.deepEqual(uncaught.map((e) => e.message), []);
++  } finally {
++    fs.write = realWrite;
++    process.off('uncaughtException', onUncaught);
++    await sleep(100);
++    fs.rmSync(dir, { recursive: true, force: true });
++  }
++});

@@ -1,0 +1,56 @@
+From 59890293381e31a19625c7eb94c609cca05194db Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 03:06:55 -0500
+Subject: [PATCH 110/130] On-demand Windows verification workflow for
+ capture/crash harnesses
+
+---
+ .github/workflows/windows-verify.yml | 39 ++++++++++++++++++++++++++++
+ 1 file changed, 39 insertions(+)
+ create mode 100644 .github/workflows/windows-verify.yml
+
+diff --git a/.github/workflows/windows-verify.yml b/.github/workflows/windows-verify.yml
+new file mode 100644
+index 00000000..73ee5e61
+--- /dev/null
++++ b/.github/workflows/windows-verify.yml
+@@ -0,0 +1,39 @@
++name: Windows capture + crash verify
++
++# On-demand, dependency-light verification of the Windows stealth/recovery
++# harnesses on a real Windows host. Kept separate from the release workflow so it
++# can run without the private premium submodule or model downloads.
++on:
++  workflow_dispatch: {}
++
++permissions:
++  contents: read
++
++jobs:
++  verify:
++    runs-on: windows-latest
++    timeout-minutes: 30
++    steps:
++      - uses: actions/checkout@v4
++
++      - uses: actions/setup-node@v4
++        with:
++          node-version: '22'
++          cache: 'npm'
++
++      # No install scripts: the harnesses need Electron + the source tree, not
++      # better-sqlite3/sharp/models. Electron's own binary download is explicit.
++      - name: Install dependencies (no postinstall)
++        run: npm ci --ignore-scripts
++
++      - name: Download Electron binary
++        run: node node_modules/electron/install.js
++
++      - name: Build main-process bundle (core smoke, no premium)
++        run: npm run build:electron:core-smoke
++
++      - name: Capture exclusion — Win32 affinity + WS_EX_TOOLWINDOW
++        run: node scripts/run-electron-check.mjs tests/capture/windows-affinity.check.mjs
++
++      - name: Renderer crash recovery (<500 ms)
++        run: node scripts/run-electron-check.mjs tests/crash/crash-restore.check.mjs

@@ -1,0 +1,26 @@
+From 0b69366e4e119995482c3744e52ccd0b46a371c2 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 14:47:20 -0500
+Subject: [PATCH 059/130] CHANGELOG: Unreleased hardening-pass entry
+ (memory-only frames, third-party telemetry removed, 16,384 output ceiling,
+ Electron 43.9.0)
+
+---
+ CHANGELOG.md | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index f7c340ba..795980c7 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -6,6 +6,10 @@
+ 
+ - **Switch report** — when the Natively key switch moves your settings to Natively API, puts them back, or holds back (a meeting is running, the key was refused, no answer), the app now sends one anonymous count of that decision with yes/no flags for which settings moved. No setting value, key or provider name is sent.
+ 
++### Changed
++
++- **Hardening pass** — screen captures are held in memory only and never written to disk; the third-party telemetry services (PostHog, Axiom, Sentry) are removed and the debug log stays on your machine; answer output is capped at 16,384 tokens (Ollama 8,192); Electron is 43.9.0, which fixes a compromised intermediate-certificate advisory.
++
+ ## [3.2.1] - Unreleased
+ 
+ One Natively key runs everything: AI, speech, reranker, embeddings and search move to Natively API, plus a diagnostic report option, cleaner local speech, a trial that starts on more machines, and Pro on Windows. Draft notes: [v3.2.1](docs/releases/v3.2.1.md).

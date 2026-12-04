@@ -1,0 +1,80 @@
+From 8b9ec5c2a0233f1eb4b8c0430efc36f02f13d9f1 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 03:00:14 -0500
+Subject: [PATCH 108/130] Run Windows capture-affinity + renderer-crash
+ harnesses in the CI matrix
+
+---
+ .github/workflows/ci.yml                    | 12 ++++++++++++
+ CHANGELOG.md                                |  1 +
+ docs/audit/2026-12-03-gates-round1.md       |  3 ++-
+ scripts/__tests__/packaging-config.test.mjs |  7 +++++++
+ 4 files changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 754df53b..1c19faa7 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -83,6 +83,18 @@ jobs:
+         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+         run: node -e "require('node:fs').accessSync('dist-electron/electron/main.js')"
+ 
++      # Real Electron windows on the runner: the Windows leg reads the Win32
++      # display-affinity/ex-style flags back from the OS, both legs exercise
++      # renderer-crash recovery. (macOS capture exclusion runs in release smoke;
++      # CI images have no Screen Recording grant.)
++      - name: Capture exclusion (Windows Win32 flags)
++        if: ${{ !cancelled() && runner.os == 'Windows' && steps.install.outcome == 'success' }}
++        run: npm run test:capture:win
++
++      - name: Renderer crash recovery (real BrowserWindow)
++        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
++        run: npm run test:crash
++
+       - name: Run build-script tests
+         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+         run: npm run test:scripts
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 9acf5624..affe923a 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -8,6 +8,7 @@
+ - **Zod IPC validation** — `set-model`, `open-external`, `set-setting` and every `*-api-key` setter parse their renderer argument with shared schemas (bounded model id; https / macOS-settings URL only; bounded key with no control characters) before the main process uses it.
+ - **First-run BYOK path** — the welcome screen now offers “Use my own API keys”, which opens Settings › AI Providers and finishes onboarding, so a fresh install can be set up without a `.env` file or a plan.
+ - **Packaged egress audit** — an Intel `.app` was packaged, identity-verified, booted under Rosetta with the egress ledger, and made 13 requests to only `localhost` (Ollama) and `api.natively.software`.
++- **CI runs the OS harnesses** — the Windows matrix leg now executes `test:capture:win` (Win32 affinity/toolwindow flags) and both legs run `test:crash` (real BrowserWindow crash → restore), so gate 3/4 evidence is produced on every push instead of only locally.
+ - **Windows capture-affinity check** — `npm run test:capture:win` reads `GetWindowDisplayAffinity` back from the OS (protected 0x11/0x01, control/off 0) and verifies `WS_EX_TOOLWINDOW` on a skipTaskbar window; the Windows release workflow runs it on a real host.
+ - **macOS stealth-state check** — `npm run test:stealth:mac` boots the real app in Undetectable mode and verifies from the OS side that it is an accessory app (no Dock tile, not in Cmd-Tab), that every window title is the stealth alias, and that no brand name leaks.
+ - **Windows installer workflow** — `.github/workflows/release-windows.yml` builds the NSIS setup and portable `.exe` on a Windows host; the macOS workflow already produces the signed, notarized DMG.
+diff --git a/docs/audit/2026-12-03-gates-round1.md b/docs/audit/2026-12-03-gates-round1.md
+index 02fa6bcf..f51ce207 100644
+--- a/docs/audit/2026-12-03-gates-round1.md
++++ b/docs/audit/2026-12-03-gates-round1.md
+@@ -67,7 +67,8 @@ step with the source and the i18n scan now understands brand-bearing strings.
+ ## Windows capture exclusion (code-level, CI)
+ 
+ `tests/capture/windows-affinity.check.mjs` (run by `npm run test:capture:win`,
+-and by the Windows release workflow on a real Windows host) creates a control
++by the **CI matrix** on both `windows-latest` and `windows-2022` hosts for every
++push/PR, and by the Windows release workflow) creates a control
+ and a protected window, then reads the Win32 flag back with
+ `GetWindowDisplayAffinity`: protected must report `WDA_EXCLUDEFROMCAPTURE`
+ (0x11) or `WDA_MONITOR` (0x01), control/off must report 0, and a `skipTaskbar`
+diff --git a/scripts/__tests__/packaging-config.test.mjs b/scripts/__tests__/packaging-config.test.mjs
+index eaf8cf87..4fb4b8ca 100644
+--- a/scripts/__tests__/packaging-config.test.mjs
++++ b/scripts/__tests__/packaging-config.test.mjs
+@@ -46,6 +46,13 @@ test('both installers have a release workflow', () => {
+   assert.deepEqual(targets, ['nsis', 'portable']);
+ });
+ 
++test('CI runs the Windows capture and crash harnesses on real runners', () => {
++  const ci = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'ci.yml'), 'utf8');
++  assert.match(ci, /runner\.os == 'Windows'[\s\S]{0,200}test:capture:win/);
++  assert.match(ci, /test:crash/);
++  assert.match(ci, /test:capture:win/);
++});
++
+ test('the TypeScript native compiler is excluded from the shipped app', () => {
+   // `typescript7` is an npm ALIAS (npm:typescript@^7.0.2), so npm never marks the
+   // transitive @typescript/native-preview* packages as dev — electron-builder then

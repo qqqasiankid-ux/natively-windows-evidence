@@ -1,0 +1,939 @@
+From f9e9e9d4f46325f3a7740282848c6cffa86a411c Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:23:51 -0500
+Subject: [PATCH 015/130] preflight: headless Electron runtime probe (OS
+ permissions, per-platform remediation) and non-blocking API-key dry run
+
+- scripts/preflight-electron.cjs: macOS screen/mic/accessibility (never prompts), Windows build/DPI/GPU, safeStorage, native module load under the Electron ABI; pure gather()/evaluate() so both platform branches are unit-tested
+- scripts/preflight-lib.mjs: shell-free spawn, 15s hard timeout with tree kill, ELECTRON_RUN_AS_NODE stripped, throwaway profile; validateApiKey now warns (not fails) on 429/5xx/timeout/offline, fails only on 401/403, never prints the key
+- doctor: --json, --skip-runtime
+---
+ scripts/__tests__/preflight-apikey.test.mjs   | 130 ++++++++++++
+ scripts/__tests__/preflight-electron.test.mjs | 123 ++++++++++++
+ scripts/__tests__/preflight-probe.test.mjs    | 118 +++++++++++
+ .../__tests__/preflightWarningsOk.test.mjs    |   2 +-
+ scripts/preflight-doctor.mjs                  | 114 ++++-------
+ scripts/preflight-electron.cjs                | 186 ++++++++++++++++++
+ scripts/preflight-lib.mjs                     | 146 ++++++++++++++
+ 7 files changed, 744 insertions(+), 75 deletions(-)
+ create mode 100644 scripts/__tests__/preflight-apikey.test.mjs
+ create mode 100644 scripts/__tests__/preflight-electron.test.mjs
+ create mode 100644 scripts/__tests__/preflight-probe.test.mjs
+ create mode 100644 scripts/preflight-electron.cjs
+ create mode 100644 scripts/preflight-lib.mjs
+
+diff --git a/scripts/__tests__/preflight-apikey.test.mjs b/scripts/__tests__/preflight-apikey.test.mjs
+new file mode 100644
+index 00000000..7e5f1fd4
+--- /dev/null
++++ b/scripts/__tests__/preflight-apikey.test.mjs
+@@ -0,0 +1,130 @@
++// API-key dry run, fault-injected against a local http server standing in for the provider.
++// Contract: 401/403 = key rejected (fail); 429/5xx/timeout/offline/redirect = inconclusive (warn, never fail);
++// the key is never echoed; redirects are never followed; the base-URL override is test-only and loopback-only.
++import { test, after } from 'node:test';
++import assert from 'node:assert/strict';
++import http from 'node:http';
++import path from 'node:path';
++import { execFile } from 'node:child_process';
++import { promisify } from 'node:util';
++import { fileURLToPath } from 'node:url';
++
++import { validateApiKey, probeBaseOverride } from '../preflight-lib.mjs';
++
++const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
++const KEY = 'sk-SECRET-do-not-print-0123456789';
++const seen = []; // every request the stand-in provider received
++let respond = (_req, res) => res.writeHead(200).end('{}');
++const server = http.createServer((req, res) => { seen.push({ url: req.url, auth: req.headers.authorization, goog: req.headers['x-goog-api-key'] }); respond(req, res); });
++await new Promise((r) => server.listen(0, '127.0.0.1', r));
++const baseUrl = `http://127.0.0.1:${server.address().port}`;
++after(() => { server.closeAllConnections(); server.close(); });
++
++const run = (name, key = KEY, opts = {}) => validateApiKey(name, key, { baseUrl, timeoutMs: 1000, ...opts });
++const status = (code) => { respond = (_q, res) => res.writeHead(code).end('{"error":"x"}'); seen.length = 0; };
++
++test('200 -> ok, and the key reaches the provider in the provider-specific header', async () => {
++  status(200);
++  assert.equal((await run('OPENAI_API_KEY')).level, 'ok');
++  assert.deepEqual(seen.map((s) => [s.url, s.auth]), [['/v1/models', `Bearer ${KEY}`]]);
++  assert.equal((await run('GEMINI_API_KEY')).level, 'ok');
++  assert.equal(seen.at(-1).goog, KEY);
++});
++
++test('401 and 403 -> fail (key rejected)', async () => {
++  for (const code of [401, 403]) { status(code); const r = await run('GROQ_API_KEY'); assert.equal(r.level, 'fail'); assert.match(r.detail, new RegExp(`rejected \\(${code}\\)`)); }
++});
++
++test('Gemini answers a bad key with 400 (fail); for other providers 400/404 are inconclusive (warn)', async () => {
++  status(400);
++  assert.equal((await run('GEMINI_API_KEY')).level, 'fail');
++  assert.equal((await run('OPENAI_API_KEY')).level, 'warn');
++  status(404);
++  assert.equal((await run('OPENAI_API_KEY')).level, 'warn');
++});
++
++test('429 and 5xx -> warn, not fail: a rate limit or provider outage must not block setup', async () => {
++  for (const code of [429, 500, 502, 503]) { status(code); const r = await run('OPENAI_API_KEY'); assert.equal(r.level, 'warn', `HTTP ${code}`); assert.match(r.detail, /not confirmed/); }
++});
++
++test('connection refused (offline) -> warn with the error code, never fail', async () => {
++  const dead = http.createServer(); await new Promise((r) => dead.listen(0, '127.0.0.1', r));
++  const deadBase = `http://127.0.0.1:${dead.address().port}`; await new Promise((r) => dead.close(r));
++  const r = await run('OPENAI_API_KEY', KEY, { baseUrl: deadBase });
++  assert.equal(r.level, 'warn');
++  assert.match(r.detail, /could not reach provider \(ECONNREFUSED\)/);
++});
++
++test('a provider that never answers is cut off at the timeout -> warn', async () => {
++  respond = () => {}; // hang
++  const t0 = Date.now();
++  const r = await run('OPENAI_API_KEY', KEY, { timeoutMs: 150 });
++  assert.equal(r.level, 'warn');
++  assert.match(r.detail, /timed out/);
++  assert.ok(Date.now() - t0 < 2000);
++});
++
++test('redirects are never followed (the key must not be replayed to another host) -> warn', async () => {
++  seen.length = 0;
++  respond = (req, res) => { if (req.url === '/leak') res.writeHead(200).end(); else res.writeHead(302, { Location: `${baseUrl}/leak` }).end(); };
++  const r = await run('OPENAI_API_KEY');
++  assert.equal(r.level, 'warn');
++  assert.ok(!seen.some((s) => s.url === '/leak'), 'followed the redirect');
++});
++
++test('the key is never printed, on any path (200, 401, 500, offline, timeout, invalid header value)', async () => {
++  const outcomes = [];
++  for (const code of [200, 401, 500]) { status(code); outcomes.push(await run('OPENAI_API_KEY')); }
++  respond = () => {}; outcomes.push(await run('OPENAI_API_KEY', KEY, { timeoutMs: 100 }));
++  outcomes.push(await run('OPENAI_API_KEY', KEY, { baseUrl: 'http://127.0.0.1:1' }));
++  // undici quotes the offending header VALUE in its TypeError message: that is the leak this guards.
++  const bad = await run('OPENAI_API_KEY', `${KEY}\n"`);
++  assert.equal(bad.level, 'warn');
++  outcomes.push(bad);
++  for (const o of outcomes) assert.ok(!JSON.stringify(o).includes('SECRET'), JSON.stringify(o));
++});
++
++test('unknown key names are reported as not validated (ok), without any request', async () => {
++  seen.length = 0;
++  const r = await run('LITELLM_API_KEY');
++  assert.equal(r.level, 'ok');
++  assert.match(r.detail, /not validated/);
++  assert.equal(seen.length, 0);
++});
++
++test('the base-URL override works only with NATIVELY_PREFLIGHT_TEST=1 and a loopback host', () => {
++  const U = 'http://127.0.0.1:9';
++  assert.equal(probeBaseOverride({ NATIVELY_PREFLIGHT_PROBE_BASE_URL: U }), undefined);
++  assert.equal(probeBaseOverride({ NATIVELY_PREFLIGHT_TEST: '1' }), undefined);
++  assert.equal(probeBaseOverride({ NATIVELY_PREFLIGHT_TEST: '1', NATIVELY_PREFLIGHT_PROBE_BASE_URL: U }), U);
++  assert.equal(probeBaseOverride({ NATIVELY_PREFLIGHT_TEST: '1', NATIVELY_PREFLIGHT_PROBE_BASE_URL: 'https://evil.example.com' }), undefined);
++  assert.equal(probeBaseOverride({ NATIVELY_PREFLIGHT_TEST: '1', NATIVELY_PREFLIGHT_PROBE_BASE_URL: 'not a url' }), undefined);
++});
++
++// ---- CLI end-to-end: exit codes and JSON, with the stand-in provider ----
++const KNOWN = ['GEMINI_API_KEY', 'GROQ_API_KEY', 'OPENAI_API_KEY', 'CLAUDE_API_KEY', 'ANTHROPIC_API_KEY', 'DEEPSEEK_API_KEY', 'NVIDIA_NIM_API_KEY', 'OPENROUTER_API_KEY', 'LITELLM_API_KEY', 'NINEROUTER_API_KEY', 'NATIVELY_API_KEY'];
++async function doctor(...flags) {
++  const env = { ...process.env, NATIVELY_PREFLIGHT_TEST: '1', NATIVELY_PREFLIGHT_PROBE_BASE_URL: baseUrl, OPENAI_API_KEY: KEY };
++  for (const k of KNOWN) if (k !== 'OPENAI_API_KEY') delete env[k];
++  try {
++    const { stdout } = await promisify(execFile)(process.execPath, [path.join(root, 'scripts', 'preflight-doctor.mjs'), '--skip-runtime', '--validate-api-keys', '--warnings-ok', ...flags], { env, cwd: root });
++    return { code: 0, stdout };
++  } catch (e) { return { code: e.code, stdout: e.stdout }; }
++}
++
++test('doctor CLI: rejected key blocks (exit 1); provider outage only warns (exit 0); key never in output; --json parses', async () => {
++  status(401);
++  let r = await doctor();
++  assert.equal(r.code, 1);
++  assert.match(r.stdout, /\[FAIL\] api-key-validity:OPENAI_API_KEY: key rejected \(401\)/);
++  assert.match(r.stdout, /PREFLIGHT: BLOCKED/);
++  assert.ok(!r.stdout.includes('SECRET'));
++
++  status(503);
++  r = await doctor('--json');
++  assert.equal(r.code, 0);
++  const report = JSON.parse(r.stdout);
++  assert.equal(report.verdict, 'OK with warnings');
++  assert.equal(report.results.find((x) => x.name === 'api-key-validity:OPENAI_API_KEY').level, 'warn');
++  assert.ok(!r.stdout.includes('SECRET'));
++});
+diff --git a/scripts/__tests__/preflight-electron.test.mjs b/scripts/__tests__/preflight-electron.test.mjs
+new file mode 100644
+index 00000000..7b73cb52
+--- /dev/null
++++ b/scripts/__tests__/preflight-electron.test.mjs
+@@ -0,0 +1,123 @@
++// The Electron half of the preflight doctor: OS-specific logic is pure and injectable, so
++// BOTH the 'darwin' and 'win32' branches run here on any host (process.platform is never touched).
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { createRequire } from 'node:module';
++
++const require = createRequire(import.meta.url);
++const { gather, evaluate } = require('../preflight-electron.cjs');
++
++const okModules = ['sharp', 'better-sqlite3', 'keytar', 'sqlite-vec'].map((name) => ({ name, ok: true }));
++const mac = (over = {}) => ({ platform: 'darwin', arch: 'arm64', electron: '43.0.0', systemVersion: '15.1.0', screen: 'granted', screenSources: 1, microphone: 'granted', accessibility: true,
++  displays: [{ id: 1, scaleFactor: 2 }], safeStorage: true, modules: okModules, ...over });
++const win = (over = {}) => ({ platform: 'win32', arch: 'x64', electron: '43.0.0', systemVersion: '10.0.22631', microphone: 'granted',
++  gpu: { gpu_compositing: 'enabled', webgl: 'enabled_on', video_decode: 'disabled_software' }, displays: [{ id: 1, scaleFactor: 1.25 }], safeStorage: true, modules: okModules, ...over });
++const by = (checks, name) => checks.find((c) => c.name === name);
++const text = (checks) => JSON.stringify(checks);
++const MAC_WORDS = /System Settings|Keychain|xcode-select|Accessibility|Screen Recording|macOS/i;
++const WIN_WORDS = /Windows|DPAPI|Visual Studio|Settings > System|WDA_/i;
++
++test('darwin: healthy machine is all ok, and remediation is macOS-only', () => {
++  const checks = evaluate(mac());
++  assert.deepEqual(checks.filter((c) => c.level !== 'ok'), []);
++  assert.doesNotMatch(text(checks), WIN_WORDS);
++});
++
++test('darwin: ungranted Screen Recording / Microphone / Accessibility warn with System Settings paths and the restart advice', () => {
++  const checks = evaluate(mac({ screen: 'denied', screenSources: undefined, microphone: 'not-determined', accessibility: false, safeStorage: false }));
++  assert.equal(by(checks, 'screen-recording').level, 'warn');
++  assert.match(by(checks, 'screen-recording').remediation, /Privacy & Security > Screen & System Audio Recording[\s\S]*restart the app after granting Screen Recording/);
++  assert.match(by(checks, 'microphone').remediation, /Privacy & Security > Microphone/);
++  assert.match(by(checks, 'accessibility').remediation, /Privacy & Security > Accessibility/);
++  assert.match(by(checks, 'secure-storage').remediation, /Keychain Access/);
++  assert.doesNotMatch(text(checks), WIN_WORDS);
++});
++
++test('darwin: granted but zero capture sources is flagged (stale grant until relaunch)', () => {
++  assert.equal(by(evaluate(mac({ screenSources: 0 })), 'screen-recording').level, 'warn');
++});
++
++test('darwin: macOS < 14.2 names Screen Recording as the system-audio grant, >= 14.2 the Core Audio tap', () => {
++  assert.match(by(evaluate(mac({ systemVersion: '14.1.2' })), 'os-version').detail, /ScreenCaptureKit/);
++  assert.match(by(evaluate(mac({ systemVersion: '14.2.0' })), 'os-version').detail, /Core Audio tap/);
++});
++
++test('win32: Win11 and Win10 are told apart by build; < 19041 warns that capture-exclusion falls back to a black rectangle', () => {
++  assert.match(by(evaluate(win({ systemVersion: '10.0.22631' })), 'os-version').detail, /^Windows 11 build 22631/);
++  assert.match(by(evaluate(win({ systemVersion: '10.0.19045' })), 'os-version').detail, /^Windows 10 build 19045/);
++  const old = by(evaluate(win({ systemVersion: '10.0.18363' })), 'os-version');
++  assert.equal(old.level, 'warn');
++  assert.match(old.detail, /19041[\s\S]*black rectangle/);
++  assert.match(old.remediation, /Windows Update/);
++  assert.equal(by(evaluate(win({ systemVersion: 'garbage' })), 'os-version').level, 'warn');
++});
++
++test('win32: healthy machine is all ok, and nothing mentions macOS', () => {
++  const checks = evaluate(win());
++  assert.deepEqual(checks.filter((c) => c.level !== 'ok'), []);
++  assert.doesNotMatch(text(checks), MAC_WORDS);
++  assert.equal(by(checks, 'screen-recording'), undefined);
++  assert.equal(by(checks, 'accessibility'), undefined);
++});
++
++test('win32: mixed DPI, software compositing, denied microphone and missing DPAPI each warn with Windows-only advice', () => {
++  const checks = evaluate(win({
++    displays: [{ id: 1, scaleFactor: 1 }, { id: 2, scaleFactor: 1.5 }], gpu: { gpu_compositing: 'disabled_software' }, microphone: 'denied', safeStorage: false,
++  }));
++  assert.match(by(checks, 'display-scaling').detail, /mixed DPI.*1x, 1\.5x/);
++  assert.match(by(checks, 'display-scaling').remediation, /Settings > System > Display/);
++  assert.equal(by(checks, 'gpu').level, 'warn');
++  assert.match(by(checks, 'gpu').remediation, /graphics driver/);
++  assert.match(by(checks, 'microphone').remediation, /Settings > Privacy & security > Microphone/);
++  assert.match(by(checks, 'secure-storage').detail, /DPAPI/);
++  assert.doesNotMatch(text(checks), MAC_WORDS);
++});
++
++test('a native module that fails to load is a hard fail with a per-platform rebuild recipe', () => {
++  const modules = [...okModules.slice(0, 1), { name: 'better-sqlite3', ok: false, error: 'ERR_DLOPEN_FAILED' }];
++  const m = by(evaluate(mac({ modules })), 'native-modules');
++  assert.equal(m.level, 'fail');
++  assert.match(m.detail, /better-sqlite3 \(ERR_DLOPEN_FAILED\)/);
++  assert.match(m.remediation, /rebuild:native[\s\S]*xcode-select/);
++  assert.doesNotMatch(m.remediation, /Visual Studio/);
++  const w = by(evaluate(win({ modules })), 'native-modules');
++  assert.match(w.remediation, /rebuild:native[\s\S]*Visual Studio Build Tools/);
++  assert.doesNotMatch(w.remediation, /xcode/);
++});
++
++test('gather(darwin) never prompts: Accessibility asked with false, no capture probe unless Screen Recording is already granted', async () => {
++  const calls = [];
++  const deps = (screen) => ({
++    platform: 'darwin', arch: 'arm64', electronVersion: '43.0.0', getSystemVersion: () => '15.1.0', getAllDisplays: () => [{ id: 1, scaleFactor: 2, bounds: { width: 1, height: 1 } }],
++    safeStorage: { isEncryptionAvailable: () => true },
++    systemPreferences: {
++      getMediaAccessStatus: (t) => { calls.push(`status:${t}`); return t === 'screen' ? screen : 'granted'; },
++      isTrustedAccessibilityClient: (prompt) => { calls.push(`ax:${prompt}`); return false; },
++    },
++    getScreenSourceCount: async () => { calls.push('getSources'); return 2; },
++    requireModule: (n) => (n === 'better-sqlite3' ? class { close() {} } : { getLoadablePath: () => '/x' }),
++  });
++  const denied = await gather(deps('denied'));
++  assert.deepEqual(calls.filter((c) => c.startsWith('ax')), ['ax:false']);
++  assert.ok(!calls.includes('getSources'), 'getSources would trigger the Screen Recording prompt');
++  assert.equal(denied.screenSources, undefined);
++  const granted = await gather(deps('granted'));
++  assert.equal(granted.screenSources, 2);
++  assert.equal(calls.filter((c) => c === 'getSources').length, 1);
++});
++
++test('gather(win32) reads no macOS-only state, survives throwing getters, and opens better-sqlite3 (a bare require would miss an ABI mismatch)', async () => {
++  const calls = [];
++  const facts = await gather({
++    platform: 'win32', arch: 'x64', electronVersion: '43.0.0', getSystemVersion: () => { throw new Error('boom'); }, getAllDisplays: () => [{ id: 1, scaleFactor: 1, bounds: { width: 1920, height: 1080 } }],
++    safeStorage: { isEncryptionAvailable: () => { throw new Error('boom'); } },
++    systemPreferences: { getMediaAccessStatus: (t) => { calls.push(t); return 'granted'; }, isTrustedAccessibilityClient: () => { calls.push('ax'); return true; } },
++    getGPUFeatureStatus: () => ({ gpu_compositing: 'enabled' }),
++    requireModule: (n) => { if (n === 'better-sqlite3') return class { constructor() { throw Object.assign(new Error('wrong ABI'), { code: 'ERR_DLOPEN_FAILED' }); } }; return { getLoadablePath: () => '/x' }; },
++  });
++  assert.deepEqual(calls, ['microphone']);
++  assert.equal(facts.systemVersion, undefined);
++  assert.equal(facts.safeStorage, undefined);
++  assert.deepEqual(facts.modules.filter((m) => !m.ok), [{ name: 'better-sqlite3', ok: false, error: 'ERR_DLOPEN_FAILED' }]);
++  assert.ok(evaluate(facts).some((c) => c.name === 'native-modules' && c.level === 'fail'));
++});
+diff --git a/scripts/__tests__/preflight-probe.test.mjs b/scripts/__tests__/preflight-probe.test.mjs
+new file mode 100644
+index 00000000..6bdcebaf
+--- /dev/null
++++ b/scripts/__tests__/preflight-probe.test.mjs
+@@ -0,0 +1,118 @@
++// The Node side of the Electron probe: array-arg spawn without a shell, hard timeout with tree kill,
++// no zombies, cleanup of the throwaway profile, per-platform messages, and a clear fail when Electron is missing.
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { EventEmitter } from 'node:events';
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import { createRequire } from 'node:module';
++import { fileURLToPath } from 'node:url';
++
++import { runElectronProbe, runtimeChecks } from '../preflight-lib.mjs';
++
++const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
++const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'natively-probe-test-'));
++process.on('exit', () => { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best effort */ } });
++
++// A stand-in "electron": plain node running a script that speaks the same marker protocol.
++const fake = path.join(tmp, 'fake-electron.mjs');
++fs.writeFileSync(fake, `
++import fs from 'node:fs';
++const mode = process.env.FAKE_MODE;
++const userData = process.argv.find((a) => a.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
++fs.writeFileSync(userData + '/touched', 'x'); // like Chromium writing its profile
++if (mode === 'ok') process.stdout.write('chromium noise\\nNATIVELY_PREFLIGHT_JSON:' + JSON.stringify({ schema: 1, runAsNode: process.env.ELECTRON_RUN_AS_NODE ?? null, userData, checks: [{ level: 'ok', name: 'x', detail: 'd' }, { level: 'bogus', name: 'y', detail: 'e' }] }) + '\\n');
++if (mode === 'garbage') process.stdout.write('NATIVELY_PREFLIGHT_JSON:{not json\\n');
++if (mode === 'crash') { process.stderr.write('dyld: Library not loaded\\n'); process.exit(3); }
++if (mode === 'hang') { fs.writeFileSync(process.env.FAKE_PID_FILE, String(process.pid)); setInterval(() => {}, 1000); }
++`);
++const probe = (mode, extra = {}) => runElectronProbe({ electronPath: process.execPath, scriptPath: fake, env: { ...process.env, FAKE_MODE: mode }, ...extra });
++const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
++
++test('success: parses the marker line out of noisy stdout, strips ELECTRON_RUN_AS_NODE, removes the throwaway profile', async () => {
++  const r = await runElectronProbe({ electronPath: process.execPath, scriptPath: fake, env: { ...process.env, FAKE_MODE: 'ok', ELECTRON_RUN_AS_NODE: '1' } });
++  assert.equal(r.status, 'ok');
++  assert.equal(r.report.runAsNode, null);
++  assert.ok(r.report.userData.startsWith(os.tmpdir()));
++  assert.ok(!fs.existsSync(r.report.userData), 'throwaway user-data-dir leaked');
++});
++
++test('a hung Electron is killed at the timeout and does not outlive the doctor', async () => {
++  const pidFile = path.join(tmp, 'hang.pid');
++  const t0 = Date.now();
++  const r = await probe('hang', { timeoutMs: 700, env: { ...process.env, FAKE_MODE: 'hang', FAKE_PID_FILE: pidFile } });
++  assert.equal(r.status, 'timeout');
++  assert.ok(Date.now() - t0 < 5000);
++  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
++  for (let i = 0; i < 50 && alive(pid); i++) await new Promise((res) => setTimeout(res, 100)); // Windows taskkill is async
++  assert.ok(!alive(pid), `zombie ${pid}`);
++});
++
++test('garbage output and crashes degrade to a warn that says permissions were NOT checked', async () => {
++  for (const mode of ['garbage', 'crash']) {
++    const [c] = await runtimeChecks({ root, platform: process.platform, electronPath: process.execPath, scriptPath: fake, env: { ...process.env, FAKE_MODE: mode } });
++    assert.equal(c.level, 'warn', mode);
++    assert.match(c.detail, /NOT checked/);
++  }
++  const [crash] = await runtimeChecks({ root, electronPath: process.execPath, scriptPath: fake, env: { ...process.env, FAKE_MODE: 'crash' } });
++  assert.match(crash.detail, /exited 3[\s\S]*Library not loaded/);
++});
++
++test('runtimeChecks prefixes names, coerces unknown levels to warn, and keeps the child report otherwise', async () => {
++  const checks = await runtimeChecks({ root, electronPath: process.execPath, scriptPath: fake, env: { ...process.env, FAKE_MODE: 'ok' } });
++  assert.deepEqual(checks.map((c) => [c.level, c.name]), [['ok', 'runtime:x'], ['warn', 'runtime:y']]);
++});
++
++test('missing Electron binary is a clear fail pointing at npm ci, not a crash', async () => {
++  const empty = fs.mkdtempSync(path.join(tmp, 'noelectron-'));
++  const [c] = await runtimeChecks({ root: empty });
++  assert.equal(c.level, 'fail');
++  assert.equal(c.name, 'runtime:electron-binary');
++  assert.match(c.remediation, /npm ci/);
++});
++
++function fakeSpawn(log) {
++  return (cmd, args, opts) => {
++    const child = Object.assign(new EventEmitter(), { pid: 4242, stdout: new EventEmitter(), stderr: new EventEmitter(), kill() {} });
++    log.push({ cmd, args, opts });
++    return child; // never closes: forces the timeout path
++  };
++}
++
++test('spawn is shell-free with array args; hard timeout kills via the platform tree-kill; timeout advice is per-platform', async () => {
++  const msgs = {};
++  for (const platform of ['darwin', 'win32']) {
++    const log = []; const killed = [];
++    const [c] = await runtimeChecks({ root, platform, electronPath: '/x/electron', scriptPath: '/x/preflight-electron.cjs', timeoutMs: 30, spawnImpl: fakeSpawn(log), killImpl: (ch, p) => killed.push([ch.pid, p]) });
++    const { cmd, args, opts } = log[0];
++    assert.equal(cmd, '/x/electron');
++    assert.ok(Array.isArray(args) && args[0] === '/x/preflight-electron.cjs' && args.includes('--json') && args.some((a) => a.startsWith('--user-data-dir=')));
++    assert.equal(opts.shell, false);
++    assert.equal(opts.windowsHide, true);
++    assert.equal(opts.detached, platform !== 'win32'); // POSIX: own process group so the whole tree can be killed
++    assert.ok(!('ELECTRON_RUN_AS_NODE' in opts.env));
++    assert.deepEqual(killed, [[4242, platform]]);
++    assert.equal(c.level, 'warn');
++    assert.match(c.detail, /timed out/);
++    msgs[platform] = c.remediation;
++  }
++  assert.match(msgs.darwin, /Keychain/);
++  assert.doesNotMatch(msgs.darwin, /Antivirus|SmartScreen/);
++  assert.match(msgs.win32, /Antivirus|SmartScreen/);
++  assert.doesNotMatch(msgs.win32, /Keychain|macOS/);
++});
++
++test('real Electron on this host: headless run exits on its own and reports only this platform\'s checks', async (t) => {
++  let bin = null;
++  try { bin = createRequire(path.join(root, 'package.json'))('electron'); } catch { /* not installed */ }
++  if (typeof bin !== 'string' || !fs.existsSync(bin)) return t.skip('electron binary not installed');
++  const checks = await runtimeChecks({ root });
++  const names = checks.map((c) => c.name);
++  assert.ok(checks.length > 0 && names.every((n) => n.startsWith('runtime:')));
++  if (names.includes('runtime:electron-probe')) return t.diagnostic(`probe did not complete: ${JSON.stringify(checks)}`); // inconclusive host (e.g. no GUI session)
++  assert.ok(names.includes('runtime:native-modules') && names.includes('runtime:secure-storage'));
++  assert.equal(names.includes('runtime:screen-recording'), process.platform === 'darwin');
++  assert.equal(names.includes('runtime:gpu'), process.platform === 'win32');
++  assert.ok(!JSON.stringify(checks).match(process.platform === 'darwin' ? /Windows|DPAPI/ : /System Settings|Keychain|macOS/));
++});
+diff --git a/scripts/__tests__/preflightWarningsOk.test.mjs b/scripts/__tests__/preflightWarningsOk.test.mjs
+index a5fe12b5..430e90ab 100644
+--- a/scripts/__tests__/preflightWarningsOk.test.mjs
++++ b/scripts/__tests__/preflightWarningsOk.test.mjs
+@@ -18,7 +18,7 @@ test('--warnings-ok exits 0 on warnings but not on hard blockers', () => {
+   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'natively-preflight-'));
+   try {
+     fs.mkdirSync(path.join(tmp, 'scripts'), { recursive: true });
+-    fs.copyFileSync(script, path.join(tmp, 'scripts', 'preflight-doctor.mjs'));
++    for (const f of ['preflight-doctor.mjs', 'preflight-lib.mjs']) fs.copyFileSync(path.join(root, 'scripts', f), path.join(tmp, 'scripts', f)); // the doctor imports its lib
+     const blocked = spawnSync(process.execPath, [path.join(tmp, 'scripts', 'preflight-doctor.mjs'), '--warnings-ok'], { cwd: tmp, encoding: 'utf8' });
+     assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr);
+     assert.match(blocked.stdout, /PREFLIGHT: BLOCKED/);
+diff --git a/scripts/preflight-doctor.mjs b/scripts/preflight-doctor.mjs
+index df922b69..f0d2f869 100644
+--- a/scripts/preflight-doctor.mjs
++++ b/scripts/preflight-doctor.mjs
+@@ -1,25 +1,22 @@
+ #!/usr/bin/env node
+ // preflight-doctor.mjs — single-command startup preflight for Natively.
+ //
+-// Runs with plain Node (no Electron, no build) on Windows 10/11 AND macOS:
++// Runs with plain Node on Windows 10/11 AND macOS (no build needed):
+ //   node scripts/preflight-doctor.mjs      (or `npm run preflight`)
+-// Verifies what can be checked BEFORE launching the app and prints clear
+-// remediation. Exit 0 = safe to launch; exit 1 = hard blocker; exit 2 = warn.
++// Flags: --warnings-ok (warnings exit 0), --validate-api-keys (live dry run),
++//        --skip-runtime (do not launch Electron), --json (machine-readable report on stdout).
++// Exit 0 = safe to launch; exit 1 = hard blocker; exit 2 = warn (unless --warnings-ok).
+ //
+-// WHAT THIS CANNOT CHECK (honest; needs the running app + you):
+-//   - macOS Screen Recording / Accessibility / Microphone permission state
+-//     (TCC; only Electron `systemPreferences` can read it, and only the running
+-//     app can trigger the one-time prompt). Run the app; on macOS restart after
+-//     granting Screen Recording in System Settings > Privacy & Security.
+-//   - Windows graphics/DPI capabilities at runtime (Electron `screen`,
+-//     per-monitor-v2). Check Settings > System > Display scaling if capture is
+-//     off; SetWindowDisplayAffinity needs Win10 2004+.
+-//   - API key VALIDITY unless `--validate-api-keys` is passed. Then a minimal
+-//     live dry run checks supported keys; secrets are never printed. Keys can
+-//     also live in the OS keychain (CredentialsManager); absent keys are not
+-//     hard blockers unless validation is requested and a known env key is invalid.
+-//   - zero third-party telemetry / outbound-endpoint allowlist (not provable
+-//     statically here).
++// OS permissions/capabilities can only be read from inside Electron, so this spawns the
++// repo's own electron binary on scripts/preflight-electron.cjs (headless, 15s hard timeout,
++// never triggers a permission prompt) and merges its per-platform findings as `runtime:*`.
++//
++// STILL NOT CHECKED HERE (honest):
++//   - API keys saved in-app: they live in credentials.enc, encrypted with Electron safeStorage
++//     (macOS Keychain / Windows DPAPI key bound to the app identity). Reading them needs the app's
++//     own Electron session and would raise a Keychain prompt, so only env-var keys are dry-run.
++//   - The macOS 14.2+ System Audio Recording grant (private TCC read inside the native module).
++//   - zero third-party telemetry / outbound-endpoint allowlist (not provable statically here).
+ //
+ // NOTHING here reads or prints secret VALUES.
+ 
+@@ -27,10 +24,13 @@ import fs from 'node:fs';
+ import path from 'node:path';
+ import os from 'node:os';
+ import { fileURLToPath } from 'node:url';
++import { runtimeChecks, validateApiKey } from './preflight-lib.mjs';
+ 
+ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'); // repo root
+ const allowWarnings = process.argv.includes('--warnings-ok'); // setup: warnings don't block one-command setup; hard blockers still do
+ const validateApiKeys = process.argv.includes('--validate-api-keys'); // minimal live dry run; never prints secrets
++const skipRuntime = process.argv.includes('--skip-runtime'); // do not launch Electron
++const jsonOut = process.argv.includes('--json'); // JSON report on stdout instead of text (CI artifact)
+ const MIN_NODE = [22, 13, 0]; // package.json engines.node >= 22.13.0
+ 
+ const KNOWN_KEY_NAMES = [
+@@ -56,7 +56,6 @@ const platform = process.platform; const arch = process.arch;
+ if (platform === 'darwin') add('ok', 'platform', `macOS ${os.release()} ${arch}`, 'Grant Screen Recording + Accessibility in System Settings > Privacy & Security; restart after granting Screen Recording.');
+ else if (platform === 'win32') {
+   add('ok', 'platform', `Windows ${os.release()} ${arch}`, 'Use per-monitor-v2 DPI; update graphics drivers; screen capture can be blocked by policy.');
+-  add('ok', 'win-build', `os.release=${os.release()}`, 'Win10 vs Win11 not determined without Electron; both supported. SetWindowDisplayAffinity needs Win10 2004+.');
+ } else add('warn', 'platform', `${platform} ${arch} is not a shipped target`, 'Supported: Windows 10/11, macOS. Linux capture is limited; not guaranteed.');
+ 
+ // 3. Required files / install
+@@ -66,6 +65,10 @@ add(fs.existsSync(path.join(root, 'package.json')) ? 'ok' : 'fail', 'package.jso
+ const hasLock = fs.existsSync(path.join(root, 'package-lock.json'));
+ add(hasLock ? 'ok' : 'warn', 'lockfile', hasLock ? 'package-lock.json present' : 'no package-lock.json', 'Commit a lockfile; install with `npm ci`.');
+ 
++// 3b. OS permissions / capabilities via Electron (headless). Needs the install, so skipped when node_modules is missing.
++if (skipRuntime) add('warn', 'runtime', 'skipped (--skip-runtime): OS permissions and capabilities NOT checked', 'Re-run without --skip-runtime.');
++else if (hasNodeModules) for (const r of await runtimeChecks({ root, platform })) add(r.level, r.name, r.detail, r.remediation);
++
+ // 4. Optional private submodules (not fatal; core-smoke externalizes them)
+ const premium = fs.existsSync(path.join(root, 'premium', 'electron'));
+ add(premium ? 'ok' : 'warn', 'premium-submodule', premium ? 'present' : 'empty/absent', 'Private submodule: `git submodule update --init premium`, or core build `NATIVELY_CORE_SMOKE=1 node scripts/build-electron.js`.');
+@@ -80,72 +83,35 @@ else add('warn', 'api-key-presence', 'no known API key name set in env', 'Set a
+ 
+ if (validateApiKeys) {
+   if (present.length === 0) {
+-    add('warn', 'api-key-validity', 'no known env API key to dry-run; keys may be in OS keychain', 'Store a key in-app or set a known env key; cannot validate keychain here.');
++    add('warn', 'api-key-validity', 'no known env API key to dry-run', 'Keys saved in Settings > AI Providers cannot be read outside the app (safeStorage); validate them there, or set a known env key.');
+   } else {
+-    for (const name of present) {
+-      const outcome = await validateApiKey(name, process.env[name]);
+-      add(outcome.ok ? 'ok' : 'fail', `api-key-validity:${name}`, outcome.detail, outcome.remediation);
+-    }
++    const outcomes = await Promise.all(present.map((name) => validateApiKey(name, process.env[name])));
++    present.forEach((name, i) => add(outcomes[i].level, `api-key-validity:${name}`, outcomes[i].detail, outcomes[i].remediation));
+   }
+ } else {
+   add('warn', 'api-key-validity', 'not checked here; run `npm run preflight -- --validate-api-keys` for a minimal dry run', 'A minimal dry run needs a configured provider + network; no secret is printed.');
+ }
+ 
+-// Minimal live dry run: GET a model list/usage endpoint, no body, no sensitive payload, no printed secret.
+-async function validateApiKey(name, key) {
+-  const req = apiKeyProbeFor(name, key);
+-  if (!req) return { ok: true, detail: 'no live probe for this key name; not validated', remediation: 'Validate in-app or with the provider CLI.' };
+-  try {
+-    const res = await fetch(req.url, { method: 'GET', headers: req.headers, redirect: 'error', signal: AbortSignal.timeout(5_000) });
+-    if (res.ok) return { ok: true, detail: `minimal dry run OK (${res.status})`, remediation: '' };
+-    if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 400) {
+-      return { ok: false, detail: `key rejected (${res.status})`, remediation: 'Re-enter a valid key in Settings > AI Providers; no secret value is printed.' };
+-    }
+-    return { ok: false, detail: `could not validate (${res.status})`, remediation: 'Provider/network unavailable; retry later; no secret value is printed.' };
+-  } catch {
+-    return { ok: false, detail: 'could not validate (network/TLS error)', remediation: 'Check network/TLS; no secret value is printed.' };
+-  }
+-}
+-
+-function apiKeyProbeFor(name, key) {
+-  const auth = { Authorization: `Bearer ${key}` };
+-  switch (name) {
+-    case 'GEMINI_API_KEY':
+-      return { url: 'https://generativelanguage.googleapis.com/v1beta/models', headers: { 'x-goog-api-key': key } };
+-    case 'GROQ_API_KEY':
+-      return { url: 'https://api.groq.com/openai/v1/models', headers: auth };
+-    case 'OPENAI_API_KEY':
+-      return { url: 'https://api.openai.com/v1/models', headers: auth };
+-    case 'ANTHROPIC_API_KEY':
+-    case 'CLAUDE_API_KEY':
+-      return { url: 'https://api.anthropic.com/v1/models', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' } };
+-    case 'DEEPSEEK_API_KEY':
+-      return { url: 'https://api.deepseek.com/models', headers: auth };
+-    case 'NVIDIA_NIM_API_KEY':
+-      return { url: 'https://integrate.api.nvidia.com/v1/models', headers: auth };
+-    case 'OPENROUTER_API_KEY':
+-      return { url: 'https://openrouter.ai/api/v1/models', headers: auth };
+-    default:
+-      return null;
+-  }
+-}
+-
+ // 6. .env safety (we do NOT read it)
+ add('ok', 'env-file', fs.existsSync(path.join(root, '.env')) ? '.env present (not read)' : 'no .env', 'Never commit .env; it is gitignored. Prefer OS keychain in packaged builds.');
+ 
+ // ---- report ----
+ const order = { fail: 0, warn: 1, ok: 2 };
+ results.sort((a, b) => order[a.level] - order[b.level]);
+-let fails = 0; let warns = 0;
+-const tag = { ok: 'OK  ', warn: 'WARN', fail: 'FAIL' };
+-for (const r of results) {
+-  if (r.level === 'fail') fails++;
+-  if (r.level === 'warn') warns++;
+-  process.stdout.write(`[${tag[r.level]}] ${r.name}: ${r.detail}\n`);
+-  if (r.remediation && r.level !== 'ok') process.stdout.write(`       -> ${r.remediation}\n`);
++const fails = results.filter((r) => r.level === 'fail').length;
++const warns = results.filter((r) => r.level === 'warn').length;
++const verdict = fails > 0 ? 'BLOCKED' : warns > 0 ? 'OK with warnings' : 'OK';
++const exitCode = fails > 0 ? 1 : warns > 0 && !allowWarnings ? 2 : 0;
++if (jsonOut) {
++  process.stdout.write(`${JSON.stringify({ schema: 1, platform, arch, node: process.version, verdict, exitCode, summary: { fail: fails, warn: warns, ok: results.length - fails - warns }, results }, null, 2)}\n`);
++} else {
++  const tag = { ok: 'OK  ', warn: 'WARN', fail: 'FAIL' };
++  for (const r of results) {
++    process.stdout.write(`[${tag[r.level]}] ${r.name}: ${r.detail}\n`);
++    if (r.remediation && r.level !== 'ok') process.stdout.write(`       -> ${r.remediation}\n`);
++  }
++  process.stdout.write(`\nsummary: ${fails} fail, ${warns} warn, ${results.length - fails - warns} ok\n`);
++  process.stdout.write(`not checked here: ${skipRuntime ? 'OS permissions/capabilities (runtime skipped), ' : ''}${validateApiKeys ? '' : 'API key validity (minimal dry run), '}keys saved in-app, zero-telemetry, outbound allowlist.\n`);
++  process.stdout.write(`PREFLIGHT: ${verdict}\n`);
+ }
+-process.stdout.write(`\nsummary: ${fails} fail, ${warns} warn, ${results.length - fails - warns} ok\n`);
+-process.stdout.write(`not checked here: macOS Screen Recording/Accessibility, Windows DPI/graphics, ${validateApiKeys ? '' : 'API key validity (minimal dry run), '}zero-telemetry, outbound allowlist.\n`);
+-if (fails > 0) { process.stdout.write('PREFLIGHT: BLOCKED\n'); process.exit(1); }
+-if (warns > 0) { process.stdout.write('PREFLIGHT: OK with warnings\n'); process.exit(allowWarnings ? 0 : 2); }
+-process.stdout.write('PREFLIGHT: OK\n'); process.exit(0);
++process.stdout.write('', () => process.exit(exitCode)); // flush first: stdout pipes are async on Windows
+diff --git a/scripts/preflight-electron.cjs b/scripts/preflight-electron.cjs
+new file mode 100644
+index 00000000..116df024
+--- /dev/null
++++ b/scripts/preflight-electron.cjs
+@@ -0,0 +1,186 @@
++#!/usr/bin/env electron
++'use strict';
++// preflight-electron.cjs — the runtime half of the preflight doctor.
++//
++//   electron scripts/preflight-electron.cjs --json     (spawned by preflight-doctor.mjs)
++//
++// Plain Node cannot read OS permission state; only Electron's systemPreferences /
++// safeStorage / screen can. This runs headless (no window, hidden Dock icon, always
++// app.quit()) and prints ONE line `NATIVELY_PREFLIGHT_JSON:{...}` with checks that
++// already carry per-platform remediation. It never triggers a permission prompt:
++//   - isTrustedAccessibilityClient(false) — the `true` form would open the TCC dialog
++//   - desktopCapturer.getSources only when Screen Recording is ALREADY 'granted'
++//
++// The OS-specific logic (`gather`, `evaluate`) is pure and takes every OS read as an
++// argument, so tests drive the 'darwin' and 'win32' branches on any host.
++
++const MARKER = 'NATIVELY_PREFLIGHT_JSON:';
++const WIN10_EXCLUDE_FROM_CAPTURE_BUILD = 19041; // Win10 2004; matches electron/utils/windowsCaptureMode.ts
++const WIN11_BUILD = 22000;
++const SCREEN_SOURCES_TIMEOUT_MS = 5000; // getSources can block on TCC; bounded, and only called when granted
++const WATCHDOG_MS = 12000; // self-destruct below the parent's 15s hard timeout
++const NATIVE_MODULES = ['sharp', 'better-sqlite3', 'keytar', 'sqlite-vec'];
++
++// require() alone is not proof for every module: better-sqlite3 loads its .node lazily.
++const MODULE_PROBES = {
++  'better-sqlite3': (Database) => new Database(':memory:').close(),
++  'sqlite-vec': (m) => m.getLoadablePath(),
++};
++
++const safe = (fn) => { try { return fn(); } catch { return undefined; } };
++const errCode = (e) => String((e && (e.code || e.name)) || 'Error').slice(0, 60);
++
++/** Collect raw OS facts. Every OS read is injected; a throwing read becomes `undefined`. */
++async function gather(d) {
++  const facts = {
++    platform: d.platform,
++    arch: d.arch,
++    electron: d.electronVersion,
++    systemVersion: safe(() => d.getSystemVersion()),
++    displays: safe(() => d.getAllDisplays().map((x) => ({
++      id: x.id, scaleFactor: x.scaleFactor, width: x.bounds && x.bounds.width, height: x.bounds && x.bounds.height,
++    }))),
++    safeStorage: safe(() => !!d.safeStorage.isEncryptionAvailable()),
++    microphone: safe(() => d.systemPreferences.getMediaAccessStatus('microphone')),
++    modules: NATIVE_MODULES.map((name) => {
++      try { const m = d.requireModule(name); if (MODULE_PROBES[name]) MODULE_PROBES[name](m); return { name, ok: true }; }
++      catch (e) { return { name, ok: false, error: errCode(e) }; }
++    }),
++  };
++  if (d.platform === 'darwin') {
++    facts.screen = safe(() => d.systemPreferences.getMediaAccessStatus('screen'));
++    facts.accessibility = safe(() => d.systemPreferences.isTrustedAccessibilityClient(false)); // false: never prompt
++    if (facts.screen === 'granted' && d.getScreenSourceCount) {
++      facts.screenSources = await Promise.race([
++        Promise.resolve().then(() => d.getScreenSourceCount()).catch(() => undefined),
++        new Promise((r) => setTimeout(() => r(undefined), SCREEN_SOURCES_TIMEOUT_MS).unref()),
++      ]);
++    }
++  }
++  if (d.platform === 'win32') facts.gpu = safe(() => d.getGPUFeatureStatus());
++  return facts;
++}
++
++const parseDotted = (v) => String(v || '').split('.').map((n) => parseInt(n, 10));
++const fmtScale = (s) => `${Number(s).toFixed(2).replace(/\.?0+$/, '')}x`;
++
++/** Pure: facts -> [{level, name, detail, remediation?}]. Never mixes macOS and Windows advice. */
++function evaluate(f) {
++  const checks = [];
++  const add = (level, name, detail, remediation) => checks.push(remediation ? { level, name, detail, remediation } : { level, name, detail });
++  const mac = f.platform === 'darwin';
++  const win = f.platform === 'win32';
++  const pick = (m, w) => (mac ? m : w);
++
++  if (mac) {
++    const [maj = 0, min = 0] = parseDotted(f.systemVersion);
++    const tap = maj > 14 || (maj === 14 && min >= 2); // mirrors electron/audio/systemAudioPermission.ts
++    add(f.systemVersion ? 'ok' : 'warn', 'os-version',
++      f.systemVersion ? `macOS ${f.systemVersion}; system audio via ${tap ? 'Core Audio tap (System Audio Recording grant, not queryable here)' : 'ScreenCaptureKit (needs Screen Recording)'}` : 'macOS version unavailable');
++
++    const grantNote = 'restart the app after granting Screen Recording (macOS applies it only on relaunch). In development the grant belongs to the app that launched this check (your terminal/IDE or Electron), not "Natively".';
++    const screenFix = `Open System Settings > Privacy & Security > Screen & System Audio Recording, enable the app, then ${grantNote}`;
++    if (f.screen === 'granted') {
++      if (f.screenSources === 0) add('warn', 'screen-recording', "granted, but no screen sources were returned (a fresh grant is not live until relaunch)", screenFix);
++      else add('ok', 'screen-recording', f.screenSources > 0 ? `granted (${f.screenSources} screen source(s))` : 'granted');
++    } else if (f.screen === undefined) add('warn', 'screen-recording', 'status unavailable', screenFix);
++    else add('warn', 'screen-recording', `${f.screen}: screenshots / screen analysis (and system audio on macOS < 14.2) will not work`, screenFix);
++
++    if (f.microphone === 'granted') add('ok', 'microphone', 'granted');
++    else add('warn', 'microphone', `${f.microphone === undefined ? 'status unavailable' : f.microphone}: meeting transcription of your voice will not work`,
++      'Open System Settings > Privacy & Security > Microphone and enable the app (a not-determined status prompts on first use).');
++
++    if (f.accessibility === true) add('ok', 'accessibility', 'trusted');
++    else add('warn', 'accessibility', f.accessibility === undefined ? 'status unavailable' : 'not trusted: features that control other apps (e.g. global input) are limited',
++      'Open System Settings > Privacy & Security > Accessibility and enable the app, then restart it.');
++  } else if (win) {
++    const [, , build] = parseDotted(f.systemVersion);
++    if (!Number.isFinite(build)) add('warn', 'os-version', `unrecognised Windows version "${f.systemVersion}"`, 'Natively supports Windows 10 (2004+) and Windows 11.');
++    else {
++      const label = build >= WIN11_BUILD ? 'Windows 11' : 'Windows 10';
++      if (build < WIN10_EXCLUDE_FROM_CAPTURE_BUILD) {
++        add('warn', 'os-version', `${label} build ${build} < ${WIN10_EXCLUDE_FROM_CAPTURE_BUILD} (Windows 10 2004): window capture-exclusion (WDA_EXCLUDEFROMCAPTURE) is unavailable; content protection falls back to a black rectangle`,
++          'Install the latest Windows 10 feature update (Settings > Windows Update) to reach build 19041 or newer.');
++      } else add('ok', 'os-version', `${label} build ${build} (capture-exclusion supported)`);
++    }
++    if (f.microphone === 'granted' || f.microphone === undefined) add('ok', 'microphone', f.microphone || 'status unavailable (assumed granted)');
++    else add('warn', 'microphone', `${f.microphone}: meeting transcription of your voice will not work`,
++      'Open Settings > Privacy & security > Microphone and turn on "Microphone access" and "Let desktop apps access your microphone".');
++    const g = f.gpu;
++    if (!g || typeof g !== 'object') add('warn', 'gpu', 'GPU feature status unavailable', 'Update your graphics driver (GPU vendor installer or Windows Update > Advanced options > Optional updates).');
++    else {
++      const entries = Object.entries(g);
++      const on = entries.filter(([, v]) => /^enabled/.test(String(v))).length;
++      const comp = String(g.gpu_compositing || 'unknown');
++      const summary = `gpu_compositing=${comp}; ${on}/${entries.length} features hardware-enabled`;
++      if (/^(disabled|unavailable)/.test(comp)) add('warn', 'gpu', `${summary} — overlay may be slow or flicker`, 'Update your graphics driver (GPU vendor installer or Windows Update > Advanced options > Optional updates), then reboot.');
++      else add('ok', 'gpu', summary);
++    }
++    const scales = [...new Set((f.displays || []).map((x) => x.scaleFactor))];
++    if (scales.length > 1) add('warn', 'display-scaling', `mixed DPI across displays: ${scales.map(fmtScale).join(', ')} — overlay/screenshots can be offset or blurry when crossing monitors`,
++      'Settings > System > Display > Scale & layout: use the same scale on every display (sign out/in afterwards), and update graphics drivers.');
++    else if (scales.length === 1) add('ok', 'display-scaling', `uniform ${fmtScale(scales[0])}`);
++  } else {
++    add('warn', 'platform', `${f.platform} is not a shipped target`, 'Supported: Windows 10/11 and macOS.');
++  }
++
++  if (!f.displays) add('warn', 'displays', 'display list unavailable');
++  else if (f.displays.length === 0) add('warn', 'displays', 'no displays detected (headless/remote session?)', pick('Run from a logged-in desktop session, not SSH.', 'Run from a logged-in desktop session; a disconnected RDP session reports no displays.'));
++  else add('ok', 'displays', `${f.displays.length} display(s)`);
++
++  if (f.safeStorage) add('ok', 'secure-storage', pick('macOS Keychain encryption available', 'Windows DPAPI encryption available'));
++  else add('warn', 'secure-storage', pick('macOS Keychain encryption unavailable', 'Windows DPAPI encryption unavailable') + '; API keys fall back to an app-managed encrypted file (weaker)',
++    pick('Open Keychain Access, unlock the "login" keychain, then relaunch.', 'Sign in to a normal Windows user profile (DPAPI needs the user logon session; roaming or temporary profiles break it), then relaunch.'));
++
++  const bad = (f.modules || []).filter((m) => !m.ok);
++  if (bad.length === 0) add('ok', 'native-modules', `${(f.modules || []).map((m) => m.name).join(', ')} load under Electron ${f.electron || ''}`.trim());
++  else add('fail', 'native-modules', `failed to load under Electron: ${bad.map((m) => `${m.name} (${m.error})`).join(', ')}`,
++    pick('Run `npm run rebuild:native`. If the compiler is missing run `xcode-select --install`; on Apple Silicon use a native arm64 Node (not Rosetta). Then `npm ci` if it persists.',
++      'Run `npm run rebuild:native`. If it fails install Visual Studio Build Tools ("Desktop development with C++" workload) and Python 3, then `npm ci`.'));
++  return checks;
++}
++
++function main() {
++  const { app, systemPreferences, screen, safeStorage, desktopCapturer } = require('electron');
++  const fs = require('node:fs');
++  const os = require('node:os');
++  const path = require('node:path');
++  const asJson = process.argv.includes('--json');
++  if (process.platform === 'darwin' && app.dock) app.dock.hide(); // no Dock icon bounce for a doctor run
++  app.setName('natively-preflight'); // keeps the safeStorage keychain item off the real app's identity
++  let ownUserData = null;
++  if (!app.commandLine.hasSwitch('user-data-dir')) { // parent normally passes one and cleans it up
++    ownUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'natively-preflight-'));
++    app.setPath('userData', ownUserData);
++  }
++  const watchdog = setTimeout(() => app.exit(3), WATCHDOG_MS);
++  watchdog.unref();
++  app.on('quit', () => { if (ownUserData) try { fs.rmSync(ownUserData, { recursive: true, force: true }); } catch { /* best effort */ } });
++  app.whenReady().then(async () => {
++    let report;
++    try {
++      const facts = await gather({
++        platform: process.platform, arch: process.arch, electronVersion: process.versions.electron,
++        getSystemVersion: () => process.getSystemVersion(),
++        getAllDisplays: () => screen.getAllDisplays(),
++        safeStorage, systemPreferences,
++        getGPUFeatureStatus: () => app.getGPUFeatureStatus(),
++        getScreenSourceCount: async () => (await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 }, fetchWindowIcons: false })).length,
++        requireModule: (n) => require(path.join(__dirname, '..', 'node_modules', n)),
++      });
++      report = { schema: 1, platform: facts.platform, arch: facts.arch, electron: facts.electron, systemVersion: facts.systemVersion, checks: evaluate(facts) };
++    } catch (e) {
++      report = { schema: 1, platform: process.platform, checks: [{ level: 'warn', name: 'runtime-probe', detail: `probe crashed (${errCode(e)})`, remediation: 'Re-run `npm run preflight`; if it persists, file an issue with the output of `npx electron --version`.' }] };
++    }
++    if (asJson) process.stdout.write(`${MARKER}${JSON.stringify(report)}\n`);
++    else for (const c of report.checks) process.stdout.write(`[${c.level.toUpperCase().padEnd(4)}] ${c.name}: ${c.detail}\n${c.remediation ? `       -> ${c.remediation}\n` : ''}`);
++    app.quit();
++  });
++}
++
++module.exports = { gather, evaluate, MARKER, NATIVE_MODULES };
++// not `require.main === module`: Electron's default app loads the script so that check is false there
++if (require('node:path').resolve(process.argv[1] || '') === __filename) {
++  if (!process.versions.electron) { process.stderr.write('preflight-electron.cjs must run under Electron: `npx electron scripts/preflight-electron.cjs --json`\n'); process.exit(2); }
++  main();
++}
+diff --git a/scripts/preflight-lib.mjs b/scripts/preflight-lib.mjs
+new file mode 100644
+index 00000000..87ad85dc
+--- /dev/null
++++ b/scripts/preflight-lib.mjs
+@@ -0,0 +1,146 @@
++// preflight-lib.mjs — injectable helpers behind scripts/preflight-doctor.mjs
++// (API-key dry run + the Electron runtime probe). Plain Node, Windows + macOS.
++// NOTHING here prints a secret: errors are reduced to whitelisted codes, never `err.message`
++// (undici puts the offending header VALUE, i.e. the key, in some messages).
++
++import { spawn, spawnSync } from 'node:child_process';
++import { createRequire } from 'node:module';
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++
++const MARKER = 'NATIVELY_PREFLIGHT_JSON:'; // keep in sync with preflight-electron.cjs
++const KEYCHAIN_ITEM = 'natively-preflight Safe Storage'; // created by safeStorage in the probe (macOS)
++
++// ---------- API key dry run ----------
++
++export function apiKeyProbeFor(name, key) {
++  const auth = { Authorization: `Bearer ${key}` };
++  switch (name) {
++    case 'GEMINI_API_KEY':
++      return { url: 'https://generativelanguage.googleapis.com/v1beta/models', headers: { 'x-goog-api-key': key } };
++    case 'GROQ_API_KEY':
++      return { url: 'https://api.groq.com/openai/v1/models', headers: auth };
++    case 'OPENAI_API_KEY':
++      return { url: 'https://api.openai.com/v1/models', headers: auth };
++    case 'ANTHROPIC_API_KEY':
++    case 'CLAUDE_API_KEY':
++      return { url: 'https://api.anthropic.com/v1/models', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' } };
++    case 'DEEPSEEK_API_KEY':
++      return { url: 'https://api.deepseek.com/models', headers: auth };
++    case 'NVIDIA_NIM_API_KEY':
++      return { url: 'https://integrate.api.nvidia.com/v1/models', headers: auth };
++    case 'OPENROUTER_API_KEY':
++      return { url: 'https://openrouter.ai/api/v1/models', headers: auth };
++    default:
++      return null;
++  }
++}
++
++/** Test-only redirect of probes to a local stand-in server. Needs BOTH env vars and a loopback host, so a key can never leave the machine this way. */
++export function probeBaseOverride(env = process.env) {
++  if (env.NATIVELY_PREFLIGHT_TEST !== '1' || !env.NATIVELY_PREFLIGHT_PROBE_BASE_URL) return undefined;
++  try {
++    const u = new URL(env.NATIVELY_PREFLIGHT_PROBE_BASE_URL);
++    return ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname) ? u.origin : undefined;
++  } catch { return undefined; }
++}
++
++const REJECTED_FIX = 'Re-enter a valid key in Settings > AI Providers (or fix the environment variable); the key value is never printed.';
++const RETRY_FIX = 'Provider or network unavailable, so the key is NOT confirmed either way; retry later. Behind a proxy? Node ignores HTTPS_PROXY unless NODE_USE_ENV_PROXY=1 (Node 22.21+).';
++
++/** Minimal dry run: one GET of the provider's model list. Returns {level: ok|warn|fail, detail, remediation}. 401/403 = key rejected (fail); everything inconclusive = warn. */
++export async function validateApiKey(name, key, { fetchImpl = globalThis.fetch, baseUrl = probeBaseOverride(), timeoutMs = 5_000 } = {}) {
++  const req = apiKeyProbeFor(name, key);
++  if (!req) return { level: 'ok', detail: 'no live probe for this key name; not validated', remediation: 'Validate in-app or with the provider CLI.' };
++  const url = baseUrl ? new URL(new URL(req.url).pathname, baseUrl).href : req.url;
++  try {
++    // redirect:'error' — never replay the key to a redirect target.
++    const res = await fetchImpl(url, { method: 'GET', headers: req.headers, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
++    try { await res.body?.cancel(); } catch { /* body is never read */ }
++    const s = res.status;
++    if (res.ok) return { level: 'ok', detail: `minimal dry run OK (${s})`, remediation: '' };
++    // Google answers a bad key with 400 API_KEY_INVALID; for every other provider 400/404 is ambiguous.
++    if (s === 401 || s === 403 || (s === 400 && name === 'GEMINI_API_KEY')) return { level: 'fail', detail: `key rejected (${s})`, remediation: REJECTED_FIX };
++    if (s === 429) return { level: 'warn', detail: 'rate limited (429); key not confirmed', remediation: RETRY_FIX };
++    if (s >= 500) return { level: 'warn', detail: `provider error (${s}); key not confirmed`, remediation: RETRY_FIX };
++    return { level: 'warn', detail: `unexpected status (${s}); key not confirmed`, remediation: 'The provider endpoint may have changed; validate the key in Settings > AI Providers.' };
++  } catch (err) {
++    if (err?.name === 'TimeoutError' || err?.name === 'AbortError') return { level: 'warn', detail: `timed out after ${timeoutMs / 1000}s; key not confirmed`, remediation: RETRY_FIX };
++    // A TypeError with no `cause` is fetch refusing the request itself (invalid header value), not a network fault.
++    if (err instanceof TypeError && !err.cause) return { level: 'warn', detail: 'key contains characters not allowed in an HTTP header (stray quote, space or newline?)', remediation: 'Re-copy the key without surrounding quotes or whitespace.' };
++    const code = String(err?.cause?.code || err?.code || '');
++    return { level: 'warn', detail: `could not reach provider${/^[A-Z0-9_]{3,40}$/.test(code) ? ` (${code})` : ''}; key not confirmed`, remediation: RETRY_FIX };
++  }
++}
++
++// ---------- Electron runtime probe ----------
++
++/** Kill the whole tree: Electron spawns helper processes. taskkill /T on Windows, process group on POSIX. */
++export function killTree(child, platform = process.platform) {
++  try {
++    if (platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => {});
++    else process.kill(-child.pid, 'SIGKILL');
++  } catch { /* already gone */ }
++  try { child.kill('SIGKILL'); } catch { /* already gone */ }
++}
++
++function resolveElectronBinary(root) {
++  try {
++    const p = createRequire(path.join(root, 'package.json'))('electron'); // the npm package exports the binary path
++    return typeof p === 'string' && fs.existsSync(p) ? p : null;
++  } catch { return null; }
++}
++
++const clip = (s, n = 600) => String(s ?? '').slice(0, n);
++const LEVELS = new Set(['ok', 'warn', 'fail']);
++
++/** Spawn `electron preflight-electron.cjs --json` (array args, no shell, hard timeout, tree kill) and parse its marker line. */
++export function runElectronProbe({ electronPath, scriptPath, timeoutMs = 15_000, platform = process.platform, env = process.env, spawnImpl = spawn, killImpl = killTree } = {}) {
++  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'natively-preflight-')); // keeps Chromium state out of any real profile
++  const childEnv = { ...env };
++  delete childEnv.ELECTRON_RUN_AS_NODE; // set by some hosts (even this IDE); it would make Electron behave as plain Node
++  return new Promise((resolve) => {
++    let out = ''; let err = ''; let settled = false; let timer;
++    const done = (r) => {
++      if (settled) return; settled = true; clearTimeout(timer);
++      try { fs.rmSync(userData, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* Windows may still hold a lock */ }
++      resolve(r);
++    };
++    let child;
++    try {
++      child = spawnImpl(electronPath, [scriptPath, '--json', `--user-data-dir=${userData}`], { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: false, detached: platform !== 'win32' });
++    } catch (e) { return done({ status: 'error', detail: `could not launch Electron (${clip(e?.code || e?.name, 40)})` }); }
++    child.stdout?.on('data', (d) => { if (out.length < 1_000_000) out += d; });
++    child.stderr?.on('data', (d) => { if (err.length < 20_000) err += d; });
++    child.on('error', (e) => done({ status: 'error', detail: `could not launch Electron (${clip(e?.code || e?.name, 40)})` }));
++    child.on('close', (code) => {
++      const line = out.split(/\r?\n/).find((l) => l.startsWith(MARKER));
++      if (line) { try { return done({ status: 'ok', report: JSON.parse(line.slice(MARKER.length)) }); } catch { /* fall through */ } }
++      const tail = clip(err.trim().split(/\r?\n/).pop(), 200);
++      done({ status: 'error', detail: `Electron exited ${code} without a report${tail ? `: ${tail}` : ''}` });
++    });
++    timer = setTimeout(() => { killImpl(child, platform); done({ status: 'timeout', timeoutMs }); }, timeoutMs);
++  });
++}
++
++/** Run the probe and return doctor results [{level,name,detail,remediation}], all prefixed `runtime:`. */
++export async function runtimeChecks({ root, platform = process.platform, ...opts }) {
++  const electronPath = opts.electronPath ?? resolveElectronBinary(root);
++  if (!electronPath) {
++    return [{ level: 'fail', name: 'runtime:electron-binary', detail: 'Electron binary not found (node_modules/electron/path.txt or dist/ missing)', remediation: 'Run `npm ci` (the Electron binary downloads during install; check network/proxy and re-run).' }];
++  }
++  const r = await runElectronProbe({ electronPath, scriptPath: opts.scriptPath ?? path.join(root, 'scripts', 'preflight-electron.cjs'), platform, ...opts });
++  if (platform === 'darwin' && !opts.electronPath) spawnSync('security', ['delete-generic-password', '-s', KEYCHAIN_ITEM], { stdio: 'ignore', timeout: 5_000 }); // safeStorage leaves one keychain item behind
++  if (r.status === 'ok' && Array.isArray(r.report?.checks)) {
++    return r.report.checks.filter((c) => c && typeof c === 'object').map((c) => ({
++      level: LEVELS.has(c.level) ? c.level : 'warn', name: `runtime:${clip(c.name, 60)}`, detail: clip(c.detail), remediation: clip(c.remediation, 800),
++    }));
++  }
++  if (r.status === 'timeout') {
++    const hint = platform === 'darwin' ? 'A macOS Keychain/permission dialog may be waiting behind other windows: dismiss it and re-run.'
++      : platform === 'win32' ? 'Antivirus or SmartScreen may be blocking electron.exe: allow it and re-run.' : 'Re-run; check that a display is available.';
++    return [{ level: 'warn', name: 'runtime:electron-probe', detail: `Electron probe timed out after ${r.timeoutMs / 1000}s (killed); OS permissions NOT checked`, remediation: `${hint} Skip with --skip-runtime.` }];
++  }
++  return [{ level: 'warn', name: 'runtime:electron-probe', detail: `${r.detail || 'Electron probe returned no usable report'}; OS permissions NOT checked`, remediation: 'Re-run `npm run preflight`; if it persists run `npm ci` to reinstall Electron.' }];
++}

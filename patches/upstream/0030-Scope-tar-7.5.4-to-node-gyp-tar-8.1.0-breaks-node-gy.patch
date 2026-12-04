@@ -1,0 +1,129 @@
+From f29264973694181ab7f81dcd6fc0dea999756d18 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:32:02 -0500
+Subject: [PATCH 030/130] Scope tar@^7.5.4 to node-gyp: tar 8.1.0 breaks
+ node-gyp's Electron header install (postinstall) on a clean machine
+
+---
+ package-lock.json | 63 +++++++++++++++++++++++++++++++++++++++++++++++
+ package.json      |  5 +++-
+ 2 files changed, 67 insertions(+), 1 deletion(-)
+
+diff --git a/package-lock.json b/package-lock.json
+index 64812a8d..219eb12b 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -3295,6 +3295,19 @@
+         }
+       }
+     },
++    "node_modules/@isaacs/fs-minipass": {
++      "version": "4.0.1",
++      "resolved": "https://registry.npmjs.org/@isaacs/fs-minipass/-/fs-minipass-4.0.1.tgz",
++      "integrity": "sha512-wgm9Ehl2jpeqP3zw/7mo3kRHFp5MEDhqAdwy1fTGkHAwnkGOVsgpvQhL8B5n1qlb01jV3n/bI0ZfZp5lWA1k4w==",
++      "dev": true,
++      "license": "ISC",
++      "dependencies": {
++        "minipass": "^7.0.4"
++      },
++      "engines": {
++        "node": ">=18.0.0"
++      }
++    },
+     "node_modules/@isaacs/nonrecursive-glob-match": {
+       "version": "1.1.0",
+       "resolved": "https://registry.npmjs.org/@isaacs/nonrecursive-glob-match/-/nonrecursive-glob-match-1.1.0.tgz",
+@@ -10267,6 +10280,16 @@
+         "node": ">= 6"
+       }
+     },
++    "node_modules/chownr": {
++      "version": "3.0.0",
++      "resolved": "https://registry.npmjs.org/chownr/-/chownr-3.0.0.tgz",
++      "integrity": "sha512-+IxzY9BZOQd/XuYPRmrvEVjF/nqj5kgT4kEq7VofrDoM1MxoRjEWkrCC3EtLi59TVawxTAn+orJwFQcrqEN1+g==",
++      "dev": true,
++      "license": "BlueOak-1.0.0",
++      "engines": {
++        "node": ">=18"
++      }
++    },
+     "node_modules/chromium-pickle-js": {
+       "version": "0.2.0",
+       "resolved": "https://registry.npmjs.org/chromium-pickle-js/-/chromium-pickle-js-0.2.0.tgz",
+@@ -16698,6 +16721,19 @@
+         "node": ">=16 || 14 >=14.17"
+       }
+     },
++    "node_modules/minizlib": {
++      "version": "3.1.0",
++      "resolved": "https://registry.npmjs.org/minizlib/-/minizlib-3.1.0.tgz",
++      "integrity": "sha512-KZxYo1BUkWD2TVFLr0MQoM8vUUigWD3LlD83a/75BqC+4qE0Hb1Vo5v1FgcfaNXvfXzr+5EhQ6ing/CaBijTlw==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "minipass": "^7.1.2"
++      },
++      "engines": {
++        "node": ">= 18"
++      }
++    },
+     "node_modules/mkdirp-classic": {
+       "version": "0.5.3",
+       "resolved": "https://registry.npmjs.org/mkdirp-classic/-/mkdirp-classic-0.5.3.tgz",
+@@ -16907,6 +16943,23 @@
+         "node": "^20.17.0 || >=22.9.0"
+       }
+     },
++    "node_modules/node-gyp/node_modules/tar": {
++      "version": "7.5.24",
++      "resolved": "https://registry.npmjs.org/tar/-/tar-7.5.24.tgz",
++      "integrity": "sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==",
++      "dev": true,
++      "license": "BlueOak-1.0.0",
++      "dependencies": {
++        "@isaacs/fs-minipass": "^4.0.0",
++        "chownr": "^3.0.0",
++        "minipass": "^7.1.2",
++        "minizlib": "^3.1.0",
++        "yallist": "^5.0.0"
++      },
++      "engines": {
++        "node": ">=18"
++      }
++    },
+     "node_modules/node-gyp/node_modules/which": {
+       "version": "6.0.1",
+       "resolved": "https://registry.npmjs.org/which/-/which-6.0.1.tgz",
+@@ -16923,6 +16976,16 @@
+         "node": "^20.17.0 || >=22.9.0"
+       }
+     },
++    "node_modules/node-gyp/node_modules/yallist": {
++      "version": "5.0.0",
++      "resolved": "https://registry.npmjs.org/yallist/-/yallist-5.0.0.tgz",
++      "integrity": "sha512-YgvUTfwqyc7UXVMrB+SImsVYSmTS8X/tSrtdNZMImM+n7+QTriRXyXim0mBrTXNeqzVF0KWGgHPeiyViFFrNDw==",
++      "dev": true,
++      "license": "BlueOak-1.0.0",
++      "engines": {
++        "node": ">=18"
++      }
++    },
+     "node_modules/node-int64": {
+       "version": "0.4.0",
+       "resolved": "https://registry.npmjs.org/node-int64/-/node-int64-0.4.0.tgz",
+diff --git a/package.json b/package.json
+index edf36606..3418f67e 100644
+--- a/package.json
++++ b/package.json
+@@ -513,7 +513,10 @@
+     "adm-zip": "0.6.1",
+     "tar": "8.1.0",
+     "fast-uri": "4.2.4",
+-    "katex": "0.19.1"
++    "katex": "0.19.1",
++    "node-gyp": {
++      "tar": "^7.5.4"
++    }
+   },
+   "appSigned": true
+ }

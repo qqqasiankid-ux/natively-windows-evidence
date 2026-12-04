@@ -1,0 +1,23 @@
+From 9745916635b35d5a1ad48e371ed6b018077d91d0 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:25:36 -0500
+Subject: [PATCH 075/130] Test: StopKeepsNotepadInFront pin includes
+ endMeeting's keepHidden option
+
+---
+ .../audio/__tests__/StopKeepsNotepadInFront2026_10_31.test.mjs  | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/electron/audio/__tests__/StopKeepsNotepadInFront2026_10_31.test.mjs b/electron/audio/__tests__/StopKeepsNotepadInFront2026_10_31.test.mjs
+index 537ae587..f2c39a85 100644
+--- a/electron/audio/__tests__/StopKeepsNotepadInFront2026_10_31.test.mjs
++++ b/electron/audio/__tests__/StopKeepsNotepadInFront2026_10_31.test.mjs
+@@ -32,7 +32,7 @@ function extractMethodBody(source, methodName) {
+ 
+ test('endMeeting enters launcher mode hidden while the notepad is open', () => {
+   const body = extractMethodBody(mainSource, 'endMeetingTransition');
+-  assert.match(body, /setWindowMode\(\s*'launcher',\s*this\.isUndetectable \? true : undefined,\s*\{ hidden: this\.notesWindowHelper\.isVisible\(\) \}\s*\)/);
++  assert.match(body, /setWindowMode\(\s*'launcher',\s*this\.isUndetectable \? true : undefined,\s*\{ hidden: options\.keepHidden === true \|\| this\.notesWindowHelper\.isVisible\(\) \}\s*\)/);
+ });
+ 
+ test('a hidden switchToLauncher shows nothing, owes the show, and does not activate the app', () => {

@@ -1,0 +1,41 @@
+From eb803c2f7c4c33c683c8e93c5901e11c49dec2c4 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:26:26 -0500
+Subject: [PATCH 079/130] Test: share-link caller headers use the stealth names
+ (x-natively-key / x-trial-token; x-app-key / x-auth-token while undetectable)
+
+---
+ .../MeetingOutputsShareLink2026_10_16.test.mjs        | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/electron/services/__tests__/MeetingOutputsShareLink2026_10_16.test.mjs b/electron/services/__tests__/MeetingOutputsShareLink2026_10_16.test.mjs
+index 57db5ec6..9440dbf9 100644
+--- a/electron/services/__tests__/MeetingOutputsShareLink2026_10_16.test.mjs
++++ b/electron/services/__tests__/MeetingOutputsShareLink2026_10_16.test.mjs
+@@ -152,17 +152,24 @@ describe('createShareLink', () => {
+     });
+     test('the caller is named: the API key wins, else the trial token, never both (server needs one since 2026-10-17)', async () => {
+         const ok = { status: 200, body: { ok: true, id: 'AbCdEfGhIjKl', url: 'https://heynatively.com/s/AbCdEfGhIjKl', revokeToken: 'tok' } };
++        // Header names follow the stealth rule used by every other Natively call (main.ts callerHeaders,
++        // LLMHelper): x-natively-key / x-trial-token normally, x-app-key / x-auth-token while undetectable.
+         let f = fakeFetch([ok]);
+         await share.createShareLink(payload, OPTS(f.fetchImpl, { installId: 'uuid-1', apiKey: 'natively_sk_abc', trialToken: 'trial_xyz' }));
+-        assert.equal(f.calls[0].init.headers['x-app-key'], 'natively_sk_abc');
++        assert.equal(f.calls[0].init.headers['x-natively-key'], 'natively_sk_abc');
++        assert.equal(f.calls[0].init.headers['x-app-key'], undefined);
+         assert.equal(f.calls[0].init.headers['x-trial-token'], undefined);
++        assert.equal(f.calls[0].init.headers['x-auth-token'], undefined);
+         assert.equal(f.calls[0].init.headers['x-install-id'], 'uuid-1');
+         f = fakeFetch([ok]);
+         await share.createShareLink(payload, OPTS(f.fetchImpl, { trialToken: 'trial_xyz' }));
+         assert.equal(f.calls[0].init.headers['x-trial-token'], 'trial_xyz');
+-        assert.equal(f.calls[0].init.headers['x-app-key'], undefined);
++        assert.equal(f.calls[0].init.headers['x-natively-key'], undefined);
+         assert.equal(f.calls[0].init.headers['x-install-id'], undefined);
+         assert.deepEqual(share.callerHeaders({}), {});
++        // Undetectable: the same two credentials under the neutral names, still never both.
++        assert.deepEqual(share.callerHeaders({ apiKey: 'natively_sk_abc', trialToken: 'trial_xyz', isUndetectable: true }), { 'x-app-key': 'natively_sk_abc' });
++        assert.deepEqual(share.callerHeaders({ trialToken: 'trial_xyz', isUndetectable: true }), { 'x-auth-token': 'trial_xyz' });
+     });
+     test('a 401 from the server is told as a missing plan or trial, in words', async () => {
+         const r = await share.createShareLink(payload, OPTS(fakeFetch([{ status: 401, body: { ok: false, error: 'share_auth_required' } }]).fetchImpl));

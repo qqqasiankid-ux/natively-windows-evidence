@@ -1,0 +1,53 @@
+From 5a2353608a846c69cbcbc085f494d2d085e3f487 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 03:11:18 -0500
+Subject: [PATCH 112/130] Windows verify workflow runs on both Windows 11 and
+ Windows 10-class runners
+
+---
+ .github/workflows/windows-verify.yml        | 11 ++++++++++-
+ scripts/__tests__/packaging-config.test.mjs |  8 ++++++++
+ 2 files changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/.github/workflows/windows-verify.yml b/.github/workflows/windows-verify.yml
+index 73ee5e61..dedfcdac 100644
+--- a/.github/workflows/windows-verify.yml
++++ b/.github/workflows/windows-verify.yml
+@@ -11,8 +11,17 @@ permissions:
+ 
+ jobs:
+   verify:
+-    runs-on: windows-latest
++    name: Windows verify (${{ matrix.os }})
++    runs-on: ${{ matrix.os }}
+     timeout-minutes: 30
++    strategy:
++      fail-fast: false
++      matrix:
++        # windows-latest is Windows 11-class; windows-2022 is the Windows 10
++        # family (build 20348, >= 19041). Both must pass.
++        os:
++          - windows-latest
++          - windows-2022
+     steps:
+       - uses: actions/checkout@v4
+ 
+diff --git a/scripts/__tests__/packaging-config.test.mjs b/scripts/__tests__/packaging-config.test.mjs
+index 4fb4b8ca..beb14e37 100644
+--- a/scripts/__tests__/packaging-config.test.mjs
++++ b/scripts/__tests__/packaging-config.test.mjs
+@@ -53,6 +53,14 @@ test('CI runs the Windows capture and crash harnesses on real runners', () => {
+   assert.match(ci, /test:capture:win/);
+ });
+ 
++test('the on-demand Windows verification covers both Windows families', () => {
++  const wf = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'windows-verify.yml'), 'utf8');
++  assert.match(wf, /windows-latest/);
++  assert.match(wf, /windows-2022/);
++  assert.match(wf, /test:capture:win|windows-affinity\.check/);
++  assert.match(wf, /crash-restore\.check/);
++});
++
+ test('the TypeScript native compiler is excluded from the shipped app', () => {
+   // `typescript7` is an npm ALIAS (npm:typescript@^7.0.2), so npm never marks the
+   // transitive @typescript/native-preview* packages as dev — electron-builder then

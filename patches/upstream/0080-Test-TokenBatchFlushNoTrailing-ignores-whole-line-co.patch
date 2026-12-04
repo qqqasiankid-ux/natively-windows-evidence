@@ -1,0 +1,26 @@
+From f117986367261527dd9c452a0cb273ae9366a2fb Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:26:44 -0500
+Subject: [PATCH 080/130] Test: TokenBatchFlushNoTrailing ignores whole-line
+ comments between the pinned statements
+
+---
+ electron/audio/__tests__/TokenBatchFlushNoTrailing.test.mjs | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/electron/audio/__tests__/TokenBatchFlushNoTrailing.test.mjs b/electron/audio/__tests__/TokenBatchFlushNoTrailing.test.mjs
+index b5cc1aaf..7f2e1780 100644
+--- a/electron/audio/__tests__/TokenBatchFlushNoTrailing.test.mjs
++++ b/electron/audio/__tests__/TokenBatchFlushNoTrailing.test.mjs
+@@ -84,7 +84,10 @@ test('clearImmediate semantics match the patch: a queued flush is cancellable, a
+ });
+ 
+ test('intelligence token batch flush cancels its pending setImmediate so trailing tokens cannot land after a final answer', () => {
+-  const region = extractAround('const tokenBatches = new Map<BatchKind, any[]>()', 100, 1_800);
++  // Whole-line // comments are dropped (the block carries long rationale comments
++  // between the statements pinned below) and the window covers them (2026-12: 1,800 -> 2,400).
++  const region = extractAround('const tokenBatches = new Map<BatchKind, any[]>()', 100, 2_400)
++    .replace(/^\s*\/\/.*$/gm, '');
+ 
+   assert.ok(
+     /let\s+pendingFlushHandle:\s*NodeJS\.Immediate\s*\|\s*null\s*=\s*null/.test(region),

@@ -1,0 +1,22 @@
+From 3449da77af6400b10d327e8c9b0865c51bb07e91 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:35:35 -0500
+Subject: [PATCH 034/130] preflight: call macOS security by absolute path
+
+---
+ scripts/preflight-lib.mjs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/scripts/preflight-lib.mjs b/scripts/preflight-lib.mjs
+index f344f479..0b29fa5f 100644
+--- a/scripts/preflight-lib.mjs
++++ b/scripts/preflight-lib.mjs
+@@ -138,7 +138,7 @@ export async function runtimeChecks({ root, platform = process.platform, ...opts
+       : [{ level: 'warn', name: 'runtime:electron-binary', detail: 'Electron binary not downloaded yet (Electron fetches it on first use, not during `npm ci`); OS permissions NOT checked', remediation: 'Run `node node_modules/electron/install.js` (needs network; `npm run setup` does it for you), then re-run.' }];
+   }
+   const r = await runElectronProbe({ electronPath, scriptPath: opts.scriptPath ?? path.join(root, 'scripts', 'preflight-electron.cjs'), platform, ...opts });
+-  if (platform === 'darwin' && !opts.electronPath) spawnSync('security', ['delete-generic-password', '-s', KEYCHAIN_ITEM], { stdio: 'ignore', timeout: 5_000 }); // safeStorage leaves one keychain item behind
++  if (platform === 'darwin' && !opts.electronPath) spawnSync('/usr/bin/security', ['delete-generic-password', '-s', KEYCHAIN_ITEM], { stdio: 'ignore', timeout: 5_000 }); // safeStorage leaves one keychain item behind
+   if (r.status === 'ok' && Array.isArray(r.report?.checks)) {
+     return r.report.checks.filter((c) => c && typeof c === 'object').map((c) => ({
+       level: LEVELS.has(c.level) ? c.level : 'warn', name: `runtime:${clip(c.name, 60)}`, detail: clip(c.detail), remediation: clip(c.remediation, 800),

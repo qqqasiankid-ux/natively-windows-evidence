@@ -1,0 +1,22 @@
+From 06636ade7a4b688791821678974353654ca7283b Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 14:07:58 -0500
+Subject: [PATCH 045/130] npm run test:capture: live capture-exclusion check
+ (skips without Screen Recording permission)
+
+---
+ package.json | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/package.json b/package.json
+index 3418f67e..3089077b 100644
+--- a/package.json
++++ b/package.json
+@@ -131,6 +131,7 @@
+     "test:css:pricing-liquid-glass": "electron tests/css/pricing-liquid-glass.check.mjs",
+     "test:css:bubble-liquid-glass": "electron tests/css/bubble-liquid-glass.check.mjs",
+     "test:meet-dom": "electron tests/meet/meet-dom.check.mjs",
++    "test:capture": "electron tests/capture/capture-exclusion.check.mjs",
+     "test:phone-mirror": "node tests/phone-mirror/phone-mirror-client.check.mjs",
+     "test:diagram": "node --experimental-strip-types --test \"src/lib/diagram/__tests__/**/*.test.mjs\" && npm run build:electron && node --test electron/llm/__tests__/DiagramContract2026_10_01.test.mjs electron/services/__tests__/DiagramPhoneAndSession2026_10_01.test.mjs electron/context-intelligence/__tests__/DiagramTurnComposition2026_10_01.test.mjs electron/services/__tests__/VisualCatalogWiring2026_10_01.test.mjs electron/services/__tests__/DiagramReviewFixes2026_10_01.test.mjs electron/llm/__tests__/LocalContextTrim2026_10_02.test.mjs electron/llm/__tests__/DiagramUndecided2026_10_02.test.mjs && npm run test:diagram:wiring:no-build && npm run test:diagram:render && npm run test:diagram:card && npm run test:diagram:overlay",
+     "test:diagram:wiring": "npm run build:electron && npm run test:diagram:wiring:no-build",

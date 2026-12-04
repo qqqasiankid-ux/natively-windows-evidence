@@ -1,0 +1,370 @@
+From e2dbc5f3037a02d00929fa21d8a963107ce3fc65 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 07:39:38 -0500
+Subject: [PATCH 121/130] Opt-in outbound host enforcement with shared
+ allowlist and provider-host registration
+
+---
+ CHANGELOG.md                                  |  1 +
+ docs/audit/2026-12-03-gates-round1.md         |  9 ++
+ electron/ProcessingHelper.ts                  | 11 +++
+ .../__tests__/OutboundEnforcement.test.mjs    | 36 ++++++++
+ electron/utils/outboundAudit.ts               | 29 ++++++
+ package.json                                  |  3 +-
+ scripts/outbound-hosts.mjs                    | 90 +------------------
+ src/lib/outboundHosts.mjs                     | 90 +++++++++++++++++++
+ 8 files changed, 181 insertions(+), 88 deletions(-)
+ create mode 100644 electron/utils/__tests__/OutboundEnforcement.test.mjs
+ create mode 100644 src/lib/outboundHosts.mjs
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 4b5c2107..684e7fd5 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,7 @@
+ ### Added
+ 
+ - **Per-meeting AI budget** — `sessionTokenCap` (or `NATIVELY_SESSION_TOKEN_CAP`) caps the estimated tokens one meeting may spend. Once reached, automatic and manual AI calls are refused in the main process instead of billed. 0/unset keeps today's unlimited behavior; the ledger is readable over `get-session-budget`.
++- **Outbound enforcement (opt-in)** — `NATIVELY_EGRESS_ENFORCE=1` makes the runtime guard refuse any fetch to an unreviewed host with 403 `outbound_blocked`; user-configured provider hosts are registered from their cURL templates. A boot with enforcement enabled completed cleanly.
+ - **Built-brand check** — `npm run verify:brand` scans the production renderer after a build: Vexl must be present and no user-visible “Natively” copy (identifiers/URLs/font names excepted) may survive.
+ - **Renderer isolation checks** — every BrowserWindow is asserted to use `contextIsolation: true` / `nodeIntegration: false`, and the shell CSP is pinned to no eval/object/base/inline-script.
+ - **Zod IPC validation** — `set-model`, `open-external`, `set-setting`, the id/array channels and every `*-api-key` setter parse their renderer argument with shared schemas (bounded model id; https / macOS-settings URL only; bounded key with no control characters) before the main process uses it.
+diff --git a/docs/audit/2026-12-03-gates-round1.md b/docs/audit/2026-12-03-gates-round1.md
+index 2e103f28..0d007ea9 100644
+--- a/docs/audit/2026-12-03-gates-round1.md
++++ b/docs/audit/2026-12-03-gates-round1.md
+@@ -119,6 +119,15 @@ before the router sees it. `IpcSchemaValidation` covers valid/invalid inputs and
+ pins both call sites. Remaining handlers are still hand-validated; converting
+ the rest is follow-up work.
+ 
++## Gate 2 — outbound domain allowlisting
++
++The reviewed inventory is shared from `src/lib/outboundHosts.mjs`. The runtime
++ledger can additionally ENFORCE it with `NATIVELY_EGRESS_ENFORCE=1`: an
++unreviewed host is answered locally with 403 `outbound_blocked`, loopback and
++user-configured provider hosts (registered from cURL templates) pass. Off by
++default so managed/custom setups keep working. `audit:egress:enforce` boots with
++it on; the boot completed cleanly.
++
+ ## Gate 3 — capture exclusion
+ 
+ `tests/capture/capture-exclusion.check.mjs`, run in Electron on this Mac:
+diff --git a/electron/ProcessingHelper.ts b/electron/ProcessingHelper.ts
+index 294c3591..31a83096 100644
+--- a/electron/ProcessingHelper.ts
++++ b/electron/ProcessingHelper.ts
+@@ -76,6 +76,17 @@ export class ProcessingHelper {
+   public loadStoredCredentials(): void {
+     const credManager = CredentialsManager.getInstance();
+ 
++    // Outbound enforcement: a user-configured provider's host is allowed by
++    // construction. Register the hosts from the cURL templates once, at load.
++    try {
++      const { allowOutboundHost } = require('./utils/outboundAudit') as typeof import('./utils/outboundAudit');
++      const providers = [...(credManager.getCustomProviders?.() ?? []), ...(credManager.getCurlProviders?.() ?? [])];
++      for (const provider of providers) {
++        const match = String((provider as { curlCommand?: string }).curlCommand ?? '').match(/https?:\/\/([^/\s"'`]+)/);
++        if (match?.[1]) allowOutboundHost(match[1].split(':')[0]);
++      }
++    } catch { /* optional: enforcement is opt-in */ }
++
+     const geminiKey = credManager.getGeminiApiKey();
+     const groqKey = credManager.getGroqApiKey();
+     const openaiKey = credManager.getOpenaiApiKey();
+diff --git a/electron/utils/__tests__/OutboundEnforcement.test.mjs b/electron/utils/__tests__/OutboundEnforcement.test.mjs
+new file mode 100644
+index 00000000..5d4a491e
+--- /dev/null
++++ b/electron/utils/__tests__/OutboundEnforcement.test.mjs
+@@ -0,0 +1,36 @@
++// Outbound domain allowlisting (opt-in enforcement): reviewed hosts and
++// localhost pass; an unknown host is refused; a user-configured provider host
++// registered at credential load also passes.
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import path from 'node:path';
++import { createRequire } from 'node:module';
++import { fileURLToPath } from 'node:url';
++
++const require = createRequire(import.meta.url);
++const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
++const { outboundAllowed, allowOutboundHost } = require('../../../dist-electron/electron/utils/outboundAudit.js');
++
++test('reviewed hosts and loopback pass; unknowns are refused', () => {
++  assert.equal(outboundAllowed('api.openai.com'), true);
++  assert.equal(outboundAllowed('api.natively.software'), true);
++  assert.equal(outboundAllowed('localhost'), true);
++  assert.equal(outboundAllowed('127.0.0.1'), true);
++  assert.equal(outboundAllowed('tracker.example.com'), false);
++});
++
++test('a user-configured provider host can be registered at runtime', () => {
++  const host = 'llm.internal.example';
++  assert.equal(outboundAllowed(host), false);
++  allowOutboundHost(host.toUpperCase() + '.');
++  assert.equal(outboundAllowed(host), true);
++});
++
++test('enforcement is opt-in and hooked into main-process wiring', () => {
++  const audit = fs.readFileSync(path.join(ROOT, 'electron/utils/outboundAudit.ts'), 'utf8');
++  const helper = fs.readFileSync(path.join(ROOT, 'electron/ProcessingHelper.ts'), 'utf8');
++  assert.match(audit, /NATIVELY_EGRESS_ENFORCE === '1'/);
++  assert.match(audit, /outbound_blocked/);
++  assert.match(helper, /allowOutboundHost\(/);
++});
+diff --git a/electron/utils/outboundAudit.ts b/electron/utils/outboundAudit.ts
+index 701ad556..91146336 100644
+--- a/electron/utils/outboundAudit.ts
++++ b/electron/utils/outboundAudit.ts
+@@ -11,9 +11,26 @@
+ // can never break the caller. Off unless the flag is set.
+ import fs from 'node:fs';
+ import path from 'node:path';
++import { isReviewedHost } from '../../src/lib/outboundHosts.mjs';
+ 
+ const ENABLED = process.env.NATIVELY_EGRESS_AUDIT === '1';
++const ENFORCE = process.env.NATIVELY_EGRESS_ENFORCE === '1';
+ let installed = false;
++// Hosts learned at runtime (user-configured provider base URLs); the reviewed
++// inventory is static.
++const dynamicHosts = new Set<string>();
++
++export function allowOutboundHost(host: string): void {
++  const h = String(host || '').toLowerCase().replace(/\.$/, '');
++  if (h) dynamicHosts.add(h);
++}
++
++export function outboundAllowed(host: string): boolean {
++  const h = String(host || '').toLowerCase().replace(/\.$/, '');
++  if (!h) return true;
++  if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return true;
++  return dynamicHosts.has(h) || isReviewedHost(h);
++}
+ 
+ export function installOutboundAudit(): void {
+   if (!ENABLED || installed) return;
+@@ -38,6 +55,18 @@ export function installOutboundAudit(): void {
+ 
+   globalThis.fetch = ((input: any, init?: any) => {
+     write(input);
++    if (ENFORCE) {
++      try {
++        const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input?.url ?? '';
++        const host = new URL(raw).hostname;
++        if (host && !outboundAllowed(host)) {
++          return new Response(JSON.stringify({ ok: false, error: 'outbound_blocked' }), {
++            status: 403,
++            headers: { 'content-type': 'application/json' },
++          });
++        }
++      } catch { /* non-URL: original decides */ }
++    }
+     return original(input, init);
+   }) as typeof fetch;
+ }
+diff --git a/package.json b/package.json
+index 8cf717a0..577f6d0f 100644
+--- a/package.json
++++ b/package.json
+@@ -150,7 +150,8 @@
+     "test:capture:win": "cross-env NATIVELY_CORE_SMOKE=1 npm run build:electron && node scripts/run-electron-check.mjs tests/capture/windows-affinity.check.mjs",
+     "verify:audit": "npm audit --omit=dev",
+     "audit:egress:byok": "cross-env NATIVELY_BYOK_ONLY=1 node scripts/audit-runtime-egress.mjs --seconds=45",
+-    "verify:brand": "node scripts/verify-brand-build.mjs"
++    "verify:brand": "node scripts/verify-brand-build.mjs",
++    "audit:egress:enforce": "cross-env NATIVELY_EGRESS_AUDIT=1 NATIVELY_EGRESS_ENFORCE=1 node scripts/audit-runtime-egress.mjs --seconds=45"
+   },
+   "build": {
+     "generateUpdatesFilesForAllChannels": true,
+diff --git a/scripts/outbound-hosts.mjs b/scripts/outbound-hosts.mjs
+index 54f42cdf..fc992ab5 100644
+--- a/scripts/outbound-hosts.mjs
++++ b/scripts/outbound-hosts.mjs
+@@ -1,87 +1,3 @@
+-// Single reviewed inventory of main-process outbound origins.
+-// Used by verify-outbound-hosts (static) and audit-runtime-egress (live).
+-
+-// Reviewed origins, grouped by why they are contacted.
+-const ALLOWED = new Map(Object.entries({
+-  // ── LLM / embedding / rerank / speech providers (BYOK, only when selected)
+-  'api.openai.com': 'OpenAI',
+-  'auth.openai.com': 'OpenAI OAuth',
+-  'chatgpt.com': 'OpenAI sign-in',
+-  'api.anthropic.com': 'Anthropic',
+-  'platform.claude.com': 'Anthropic docs link',
+-  'generativelanguage.googleapis.com': 'Gemini API',
+-  'cloudcode-pa.googleapis.com': 'Gemini CLI (Code Assist)',
+-  'daily-cloudcode-pa.googleapis.com': 'Gemini CLI daily endpoint',
+-  'api.groq.com': 'Groq',
+-  'console.groq.com': 'Groq console link',
+-  'api.deepseek.com': 'DeepSeek',
+-  'openrouter.ai': 'OpenRouter',
+-  'agentrouter.org': 'AgentRouter gateway',
+-  'integrate.api.nvidia.com': 'NVIDIA NIM',
+-  'api.voyageai.com': 'Voyage embeddings',
+-  'dashboard.voyageai.com': 'Voyage dashboard link',
+-  'api.jina.ai': 'Jina embeddings',
+-  'jina.ai': 'Jina link',
+-  'api.elevenlabs.io': 'ElevenLabs speech',
+-  'soniox.com': 'Soniox speech',
+-  'fluxionai.world': 'Fluxion/Sidrune provider',
+-  'huggingface.co': 'model downloads',
+-  'raw.githubusercontent.com': 'extension payloads',
+-
+-  // ── Google services (calendar / speech / mail / OAuth)
+-  'accounts.google.com': 'Google OAuth',
+-  'oauth2.googleapis.com': 'Google token endpoint',
+-  'www.googleapis.com': 'Google APIs',
+-  'gmail.googleapis.com': 'Gmail API',
+-  'mail.google.com': 'Gmail link',
+-  'www.google.com': 'Google link',
+-  'cloud.google.com': 'Google Cloud docs link',
+-  'gravatar.com': 'avatar',
+-  'aka.ms': 'Microsoft docs link',
+-
+-  // ── Microsoft
+-  'login.microsoftonline.com': 'Microsoft OAuth',
+-  'graph.microsoft.com': 'Microsoft Graph',
+-
+-  // ── user-configured integrations (the key/URL is the user's)
+-  'api.notion.com': 'Notion',
+-  'api.hubapi.com': 'HubSpot',
+-  'api.pipedrive.com': 'Pipedrive',
+-  'api.affinity.co': 'Affinity',
+-  'api.attio.com': 'Attio',
+-  'api.github.com': 'GitHub',
+-  'company.clearbit.com': 'Clearbit company lookup',
+-  'person.clearbit.com': 'Clearbit person lookup',
+-  'hooks.slack.com': 'Slack webhook',
+-  'hooks.zapier.com': 'Zapier webhook',
+-
+-  // ── own distribution / updates / docs
+-  'github.com': 'releases, source, docs',
+-  'electronjs.org': 'Electron docs link',
+-  'natively.software': 'product site + update feed',
+-  'api.natively.software': 'managed API (only when a Natively key is configured) + opt-in telemetry',
+-  'us-relay.natively.software': 'managed STT relay',
+-  'asia-relay.natively.software': 'managed STT relay',
+-  'divine-sun-927d.natively.workers.dev': 'managed edge endpoint',
+-
+-  // ── code execution sandbox used by verified-answer tests
+-  'emkc.org': 'Piston code execution',
+-  'cp.cloudflare.com': 'connectivity probe (Cloudflare trace)',
+-}));
+-
+-// Placeholders in comments/docs that are not real origins.
+-const IGNORE = new Set([
+-  '', '...', 'host', 'gw', 'api.', 'my-host.tld', 'proxy.vendor.com', 'gw.example.com',
+-  'acme.pipedrive.com', 'acme.my.salesforce.com', 'yourorg.my.salesforce.com',
+-  '2130706433', '127.0.0.1', 'localhost', 'api', 'example.test', 'www.w3.org',
+-]);
+-
+-
+-export const OUTBOUND_HOSTS = ALLOWED;
+-export const IGNORED_HOSTS = IGNORE;
+-
+-/** True when a runtime host is either reviewed or a documented placeholder. */
+-export function isReviewedHost(host) {
+-  const h = String(host || '').toLowerCase().replace(/\.$/, '');
+-  return OUTBOUND_HOSTS.has(h) || IGNORED_HOSTS.has(h);
+-}
++// Backwards-compatible shim: the reviewed inventory now lives in src/lib so
++// the packaged main process can enforce it at runtime.
++export * from '../src/lib/outboundHosts.mjs';
+diff --git a/src/lib/outboundHosts.mjs b/src/lib/outboundHosts.mjs
+new file mode 100644
+index 00000000..759775aa
+--- /dev/null
++++ b/src/lib/outboundHosts.mjs
+@@ -0,0 +1,90 @@
++// Shared reviewed inventory of main-process outbound origins.
++// Imported by the static verifier, the runtime audit, and the enforcement guard.
++
++// Single reviewed inventory of main-process outbound origins.
++// Used by verify-outbound-hosts (static) and audit-runtime-egress (live).
++
++// Reviewed origins, grouped by why they are contacted.
++const ALLOWED = new Map(Object.entries({
++  // ── LLM / embedding / rerank / speech providers (BYOK, only when selected)
++  'api.openai.com': 'OpenAI',
++  'auth.openai.com': 'OpenAI OAuth',
++  'chatgpt.com': 'OpenAI sign-in',
++  'api.anthropic.com': 'Anthropic',
++  'platform.claude.com': 'Anthropic docs link',
++  'generativelanguage.googleapis.com': 'Gemini API',
++  'cloudcode-pa.googleapis.com': 'Gemini CLI (Code Assist)',
++  'daily-cloudcode-pa.googleapis.com': 'Gemini CLI daily endpoint',
++  'api.groq.com': 'Groq',
++  'console.groq.com': 'Groq console link',
++  'api.deepseek.com': 'DeepSeek',
++  'openrouter.ai': 'OpenRouter',
++  'agentrouter.org': 'AgentRouter gateway',
++  'integrate.api.nvidia.com': 'NVIDIA NIM',
++  'api.voyageai.com': 'Voyage embeddings',
++  'dashboard.voyageai.com': 'Voyage dashboard link',
++  'api.jina.ai': 'Jina embeddings',
++  'jina.ai': 'Jina link',
++  'api.elevenlabs.io': 'ElevenLabs speech',
++  'soniox.com': 'Soniox speech',
++  'fluxionai.world': 'Fluxion/Sidrune provider',
++  'huggingface.co': 'model downloads',
++  'raw.githubusercontent.com': 'extension payloads',
++
++  // ── Google services (calendar / speech / mail / OAuth)
++  'accounts.google.com': 'Google OAuth',
++  'oauth2.googleapis.com': 'Google token endpoint',
++  'www.googleapis.com': 'Google APIs',
++  'gmail.googleapis.com': 'Gmail API',
++  'mail.google.com': 'Gmail link',
++  'www.google.com': 'Google link',
++  'cloud.google.com': 'Google Cloud docs link',
++  'gravatar.com': 'avatar',
++  'aka.ms': 'Microsoft docs link',
++
++  // ── Microsoft
++  'login.microsoftonline.com': 'Microsoft OAuth',
++  'graph.microsoft.com': 'Microsoft Graph',
++
++  // ── user-configured integrations (the key/URL is the user's)
++  'api.notion.com': 'Notion',
++  'api.hubapi.com': 'HubSpot',
++  'api.pipedrive.com': 'Pipedrive',
++  'api.affinity.co': 'Affinity',
++  'api.attio.com': 'Attio',
++  'api.github.com': 'GitHub',
++  'company.clearbit.com': 'Clearbit company lookup',
++  'person.clearbit.com': 'Clearbit person lookup',
++  'hooks.slack.com': 'Slack webhook',
++  'hooks.zapier.com': 'Zapier webhook',
++
++  // ── own distribution / updates / docs
++  'github.com': 'releases, source, docs',
++  'electronjs.org': 'Electron docs link',
++  'natively.software': 'product site + update feed',
++  'api.natively.software': 'managed API (only when a Natively key is configured) + opt-in telemetry',
++  'us-relay.natively.software': 'managed STT relay',
++  'asia-relay.natively.software': 'managed STT relay',
++  'divine-sun-927d.natively.workers.dev': 'managed edge endpoint',
++
++  // ── code execution sandbox used by verified-answer tests
++  'emkc.org': 'Piston code execution',
++  'cp.cloudflare.com': 'connectivity probe (Cloudflare trace)',
++}));
++
++// Placeholders in comments/docs that are not real origins.
++const IGNORE = new Set([
++  '', '...', 'host', 'gw', 'api.', 'my-host.tld', 'proxy.vendor.com', 'gw.example.com',
++  'acme.pipedrive.com', 'acme.my.salesforce.com', 'yourorg.my.salesforce.com',
++  '2130706433', '127.0.0.1', 'localhost', 'api', 'example.test', 'www.w3.org',
++]);
++
++
++export const OUTBOUND_HOSTS = ALLOWED;
++export const IGNORED_HOSTS = IGNORE;
++
++/** True when a runtime host is either reviewed or a documented placeholder. */
++export function isReviewedHost(host) {
++  const h = String(host || '').toLowerCase().replace(/\.$/, '');
++  return OUTBOUND_HOSTS.has(h) || IGNORED_HOSTS.has(h);
++}

@@ -1,0 +1,3833 @@
+{
+  "schema": "proctor-sim/1",
+  "startedAt": "2026-12-04T20:48:42.375Z",
+  "finishedAt": "2026-12-04T20:55:24.381Z",
+  "host": {
+    "platform": "darwin",
+    "release": "27.2.0",
+    "arch": "arm64",
+    "electron": "43.9.0"
+  },
+  "target": {
+    "mode": "real-app",
+    "appPid": 91100,
+    "display": {
+      "bounds": {
+        "height": 982,
+        "width": 1512,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "main": true,
+      "pixels": {
+        "height": 982,
+        "width": 1512
+      }
+    },
+    "settledMs": 1200,
+    "runs": 30
+  },
+  "claims": {
+    "visibleToEye": {
+      "status": "PASS (instrumented)",
+      "evidence": "CGWindowList reports the overlay onscreen with alpha 1 at layer >= 3 while it is shown; a camera photograph was not taken, so this is instrumented, not photographed."
+    },
+    "hiddenFromCapture": {
+      "status": "FAIL",
+      "threshold": 0.02,
+      "stacksOverThreshold": [
+        "ffmpeg"
+      ],
+      "evidence": "the real overlay was painted solid magenta through the dev actuator; fraction of the overlay rectangle that is magenta in each capture"
+    },
+    "hiddenFromScan": {
+      "status": "FAIL",
+      "evidence": "CGWindowList titles/owners + ps tree + executable path; WDA/sharingType never hide processes"
+    }
+  },
+  "scan": {
+    "windowScan": {
+      "windowCount": 7,
+      "titles": [
+        "corespeechd"
+      ],
+      "owners": [
+        "Electron"
+      ],
+      "identifiableAsVexl": false,
+      "windows": [
+        {
+          "alpha": 1,
+          "bounds": {
+            "height": 64,
+            "width": 141,
+            "x": -10000,
+            "y": -10000
+          },
+          "id": 39992,
+          "layer": 3,
+          "memoryBytes": 2432,
+          "onscreen": false,
+          "owner": "Electron",
+          "ownerPid": 91100,
+          "title": "corespeechd"
+        },
+        {
+          "alpha": 1,
+          "bounds": {
+            "height": 214,
+            "width": 180,
+            "x": -10000,
+            "y": -10000
+          },
+          "id": 39991,
+          "layer": 3,
+          "memoryBytes": 2432,
+          "onscreen": false,
+          "owner": "Electron",
+          "ownerPid": 91100,
+          "title": "corespeechd"
+        },
+        {
+          "alpha": 1,
+          "bounds": {
+            "height": 36,
+            "width": 36,
+            "x": 1048,
+            "y": 96
+          },
+          "id": 39990,
+          "layer": 3,
+          "memoryBytes": 2432,
+          "onscreen": false,
+          "owner": "Electron",
+          "ownerPid": 91100,
+          "title": "corespeechd"
+        },
+        {
+          "alpha": 1,
+          "bounds": {
+            "height": 40,
+            "width": 150,
+            "x": 681,
+            "y": 74
+          },
+          "id": 39989,
+          "layer": 3,
+          "memoryBytes": 2432,
+          "onscreen": true,
+          "owner": "Electron",
+          "ownerPid": 91100,
+          "title": "corespeechd"
+        },
+        {
+          "alpha": 1,
+          "bounds": {
+            "height": 228,
+            "width": 732,
+            "x": 390,
+            "y": 116
+          },
+          "id": 39988,
+          "layer": 3,
+          "memoryBytes": 2432,
+          "onscreen": true,
+          "owner": "Electron",
+          "ownerPid": 91100,
+          "title": "corespeechd"
+        },
+        {
+          "alpha": 1,
+          "bounds": {
+            "height": 982,
+            "width": 1512,
+            "x": 0,
+            "y": 0
+          },
+          "id": 39986,
+          "layer": 1000,
+          "memoryBytes": 2432,
+          "onscreen": false,
+          "owner": "Electron",
+          "ownerPid": 91100,
+          "title": "corespeechd"
+        },
+        {
+          "alpha": 1,
+          "bounds": {
+            "height": 800,
+            "width": 1200,
+            "x": 156,
+            "y": 78
+          },
+          "id": 39987,
+          "layer": 0,
+          "memoryBytes": 2432,
+          "onscreen": false,
+          "owner": "Electron",
+          "ownerPid": 91100,
+          "title": "corespeechd"
+        }
+      ]
+    },
+    "processScan": {
+      "appPid": 91100,
+      "executablePath": "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron",
+      "tree": [
+        {
+          "pid": 91100,
+          "ppid": 91082,
+          "user": "quanlovesu",
+          "comm": "corespeechd",
+          "args": "corespeechd"
+        },
+        {
+          "pid": 91158,
+          "ppid": 91100,
+          "user": "quanlovesu",
+          "comm": "/Users/quanloves",
+          "args": "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Helper.app/Contents/MacOS/Electron Helper --type=gpu-process --user-data-dir=/var/folders/_c/6nhq5ydx3td81ydkv83j01dw0000gn/T/proctor-sim-YInc5T/userdata --gpu-preferences=UAAAAAAAAAAgAQAEAAAAAAAAAAAAAGAAOAAAAAAAAAADAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAABgAAAAAAAAAGAAAAAAAAAAIAAAAAAAAAAgAAAAAAAAACAAAAAAAAAA= --shared-files --field-trial-handle=1718379636,r,853017022719194213,4673100707988916891,262144 --enable-features=PdfUseShowSaveFilePicker,ScreenCaptureKitPickerScreen,ScreenCaptureKitStreamPickerSonoma --disable-features=DropInputEventsWhilePaintHolding,FontationsFontBackend,FontationsForSelectedFormats,LocalNetworkAccessChecks,ScreenAIOCREnabled,SpareRendererForSitePerProcess,TimeoutHangingVideoCaptureStarts,TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=1935764596,r,9463522017270767856,6857785665108416062,4 --trace-process-track-uuid=3190708988185955192 --seatbelt-client=30"
+        },
+        {
+          "pid": 91159,
+          "ppid": 91100,
+          "user": "quanlovesu",
+          "comm": "/Users/quanloves",
+          "args": "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Helper.app/Contents/MacOS/Electron Helper --type=utility --utility-sub-type=network.mojom.NetworkService --lang=en-US --service-sandbox-type=network --user-data-dir=/var/folders/_c/6nhq5ydx3td81ydkv83j01dw0000gn/T/proctor-sim-YInc5T/userdata --shared-files --field-trial-handle=1718379636,r,853017022719194213,4673100707988916891,262144 --enable-features=PdfUseShowSaveFilePicker,ScreenCaptureKitPickerScreen,ScreenCaptureKitStreamPickerSonoma --disable-features=DropInputEventsWhilePaintHolding,FontationsFontBackend,FontationsForSelectedFormats,LocalNetworkAccessChecks,ScreenAIOCREnabled,SpareRendererForSitePerProcess,TimeoutHangingVideoCaptureStarts,TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=1935764596,r,9463522017270767856,6857785665108416062,4 --trace-process-track-uuid=3190708989122997041 --seatbelt-client=30"
+        },
+        {
+          "pid": 91162,
+          "ppid": 91100,
+          "user": "quanlovesu",
+          "comm": "/Users/quanloves",
+          "args": "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Helper (Renderer).app/Contents/MacOS/Electron Helper (Renderer) --type=renderer --user-data-dir=/var/folders/_c/6nhq5ydx3td81ydkv83j01dw0000gn/T/proctor-sim-YInc5T/userdata --app-path=/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main --enable-sandbox --lang=en-US --num-raster-threads=4 --enable-zero-copy --enable-gpu-memory-buffer-compositor-resources --enable-main-frame-before-activation --renderer-client-id=4 --time-ticks-at-unix-epoch=-1796239150781738 --launch-time-ticks=178172543999 --shared-files --field-trial-handle=1718379636,r,853017022719194213,4673100707988916891,262144 --enable-features=PdfUseShowSaveFilePicker,ScreenCaptureKitPickerScreen,ScreenCaptureKitStreamPickerSonoma --disable-features=DropInputEventsWhilePaintHolding,FontationsFontBackend,FontationsForSelectedFormats,LocalNetworkAccessChecks,ScreenAIOCREnabled,SpareRendererForSitePerProcess,TimeoutHangingVideoCaptureStarts,TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=1935764596,r,9463522017270767856,6857785665108416062,4 --trace-process-track-uuid=3190708990060038890 --seatbelt-client=52"
+        },
+        {
+          "pid": 91163,
+          "ppid": 91100,
+          "user": "quanlovesu",
+          "comm": "/Users/quanloves",
+          "args": "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Helper (Renderer).app/Contents/MacOS/Electron Helper (Renderer) --type=renderer --user-data-dir=/var/folders/_c/6nhq5ydx3td81ydkv83j01dw0000gn/T/proctor-sim-YInc5T/userdata --app-path=/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main --enable-sandbox --scroll-bounce --lang=en-US --num-raster-threads=4 --enable-zero-copy --enable-gpu-memory-buffer-compositor-resources --enable-main-frame-before-activation --renderer-client-id=5 --time-ticks-at-unix-epoch=-1796239150781738 --launch-time-ticks=178172736242 --shared-files --field-trial-handle=1718379636,r,853017022719194213,4673100707988916891,262144 --enable-features=PdfUseShowSaveFilePicker,ScreenCaptureKitPickerScreen,ScreenCaptureKitStreamPickerSonoma --disable-features=DropInputEventsWhilePaintHolding,FontationsFontBackend,FontationsForSelectedFormats,LocalNetworkAccessChecks,ScreenAIOCREnabled,SpareRendererForSitePerProcess,TimeoutHangingVideoCaptureStarts,TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=1935764596,r,9463522017270767856,6857785665108416062,4 --trace-process-track-uuid=3190708990997080739 --seatbelt-client=54"
+        },
+        {
+          "pid": 91165,
+          "ppid": 91100,
+          "user": "quanlovesu",
+          "comm": "/Users/quanloves",
+          "args": "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Helper (Renderer).app/Contents/MacOS/Electron Helper (Renderer) --type=renderer --user-data-dir=/var/folders/_c/6nhq5ydx3td81ydkv83j01dw0000gn/T/proctor-sim-YInc5T/userdata --app-path=/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main --enable-sandbox --scroll-bounce --lang=en-US --num-raster-threads=4 --enable-zero-copy --enable-gpu-memory-buffer-compositor-resources --enable-main-frame-before-activation --renderer-client-id=6 --time-ticks-at-unix-epoch=-1796239150781738 --launch-time-ticks=178172762495 --shared-files --field-trial-handle=1718379636,r,853017022719194213,4673100707988916891,262144 --enable-features=PdfUseShowSaveFilePicker,ScreenCaptureKitPickerScreen,ScreenCaptureKitStreamPickerSonoma --disable-features=DropInputEventsWhilePaintHolding,FontationsFontBackend,FontationsForSelectedFormats,LocalNetworkAccessChecks,ScreenAIOCREnabled,SpareRendererForSitePerProcess,TimeoutHangingVideoCaptureStarts,TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=1935764596,r,9463522017270767856,6857785665108416062,4 --trace-process-track-uuid=3190708991934122588 --seatbelt-client=54"
+        },
+        {
+          "pid": 91167,
+          "ppid": 91100,
+          "user": "quanlovesu",
+          "comm": "/Users/quanloves",
+          "args": "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Helper (Renderer).app/Contents/MacOS/Electron Helper (Renderer) --type=renderer --user-data-dir=/var/folders/_c/6nhq5ydx3td81ydkv83j01dw0000gn/T/proctor-sim-YInc5T/userdata --app-path=/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main --enable-sandbox --lang=en-US --num-raster-threads=4 --enable-zero-copy --enable-gpu-memory-buffer-compositor-resources --enable-main-frame-before-activation --renderer-client-id=7 --time-ticks-at-unix-epoch=-1796239150781738 --launch-time-ticks=178172810963 --shared-files --field-trial-handle=1718379636,r,853017022719194213,4673100707988916891,262144 --enable-features=PdfUseShowSaveFilePicker,ScreenCaptureKitPickerScreen,ScreenCaptureKitStreamPickerSonoma --disable-features=DropInputEventsWhilePaintHolding,FontationsFontBackend,FontationsForSelectedFormats,LocalNetworkAccessChecks,ScreenAIOCREnabled,SpareRendererForSitePerProcess,TimeoutHangingVideoCaptureStarts,TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=1935764596,r,9463522017270767856,6857785665108416062,4 --trace-process-track-uuid=3190708992871164437 --seatbelt-client=54"
+        },
+        {
+          "pid": 91168,
+          "ppid": 91100,
+          "user": "quanlovesu",
+          "comm": "/Users/quanloves",
+          "args": "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Helper (Renderer).app/Contents/MacOS/Electron Helper (Renderer) --type=renderer --user-data-dir=/var/folders/_c/6nhq5ydx3td81ydkv83j01dw0000gn/T/proctor-sim-YInc5T/userdata --app-path=/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main --enable-sandbox --lang=en-US --num-raster-threads=4 --enable-zero-copy --enable-gpu-memory-buffer-compositor-resources --enable-main-frame-before-activation --renderer-client-id=8 --time-ticks-at-unix-epoch=-1796239150781738 --launch-time-ticks=178172812796 --shared-files --field-trial-handle=1718379636,r,853017022719194213,4673100707988916891,262144 --enable-features=PdfUseShowSaveFilePicker,ScreenCaptureKitPickerScreen,ScreenCaptureKitStreamPickerSonoma --disable-features=DropInputEventsWhilePaintHolding,FontationsFontBackend,FontationsForSelectedFormats,LocalNetworkAccessChecks,ScreenAIOCREnabled,SpareRendererForSitePerProcess,TimeoutHangingVideoCaptureStarts,TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=1935764596,r,9463522017270767856,6857785665108416062,4 --trace-process-track-uuid=3190708993808206286 --seatbelt-client=54"
+        },
+        {
+          "pid": 91169,
+          "ppid": 91100,
+          "user": "quanlovesu",
+          "comm": "/Users/quanloves",
+          "args": "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Helper (Renderer).app/Contents/MacOS/Electron Helper (Renderer) --type=renderer --user-data-dir=/var/folders/_c/6nhq5ydx3td81ydkv83j01dw0000gn/T/proctor-sim-YInc5T/userdata --app-path=/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main --enable-sandbox --lang=en-US --num-raster-threads=4 --enable-zero-copy --enable-gpu-memory-buffer-compositor-resources --enable-main-frame-before-activation --renderer-client-id=9 --time-ticks-at-unix-epoch=-1796239150781738 --launch-time-ticks=178172852955 --shared-files --field-trial-handle=1718379636,r,853017022719194213,4673100707988916891,262144 --enable-features=PdfUseShowSaveFilePicker,ScreenCaptureKitPickerScreen,ScreenCaptureKitStreamPickerSonoma --disable-features=DropInputEventsWhilePaintHolding,FontationsFontBackend,FontationsForSelectedFormats,LocalNetworkAccessChecks,ScreenAIOCREnabled,SpareRendererForSitePerProcess,TimeoutHangingVideoCaptureStarts,TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=1935764596,r,9463522017270767856,6857785665108416062,4 --trace-process-track-uuid=3190708994745248135 --seatbelt-client=54"
+        },
+        {
+          "pid": 91170,
+          "ppid": 91100,
+          "user": "quanlovesu",
+          "comm": "/Users/quanloves",
+          "args": "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Helper (Renderer).app/Contents/MacOS/Electron Helper (Renderer) --type=renderer --user-data-dir=/var/folders/_c/6nhq5ydx3td81ydkv83j01dw0000gn/T/proctor-sim-YInc5T/userdata --app-path=/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main --enable-sandbox --lang=en-US --num-raster-threads=4 --enable-zero-copy --enable-gpu-memory-buffer-compositor-resources --enable-main-frame-before-activation --renderer-client-id=10 --time-ticks-at-unix-epoch=-1796239150781738 --launch-time-ticks=178172880910 --shared-files --field-trial-handle=1718379636,r,853017022719194213,4673100707988916891,262144 --enable-features=PdfUseShowSaveFilePicker,ScreenCaptureKitPickerScreen,ScreenCaptureKitStreamPickerSonoma --disable-features=DropInputEventsWhilePaintHolding,FontationsFontBackend,FontationsForSelectedFormats,LocalNetworkAccessChecks,ScreenAIOCREnabled,SpareRendererForSitePerProcess,TimeoutHangingVideoCaptureStarts,TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=1935764596,r,9463522017270767856,6857785665108416062,4 --trace-process-track-uuid=3190708995682289984 --seatbelt-client=54"
+        }
+      ],
+      "identifiableAsVexl": true,
+      "signature": "Executable=/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron\nIdentifier=Electron\nFormat=app bundle with Mach-O thin (arm64)\nCodeDirectory v=20400 size=392 flags=0x20002(adhoc,linker-signed) hashes=9+0 location=embedded\nHash type=sha256 size=32\nCandidateCDHash sha256=f4c88b67ef7279de636e9e715d2d881ef78ae95a\nCandidateCDHashFull sha256=f4c88b67ef7279de636e9e715d2d881ef78ae95a67f71eaae41c8382fca9e157\nHash choices=sha256\nCMSDigest=f4c88b67ef7279de636e9e715d2d881ef78ae95a67f71eaae41c8382fca9e157\nCMSDigestType=2\nCDHash=f4c88b67ef7279de636e9e715d2d881ef78ae95a\nSignature=adhoc\nInfo.plist=not bound\nTeamIdentifier=not set\nSealed Resources=none\nInternal requirements=none\n",
+      "loadedModuleCount": 33,
+      "loadedModulesSample": [
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Squirrel.framework/Versions/A/Squirrel",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Mantle.framework/Versions/A/Mantle",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/ReactiveObjC.framework/Versions/A/ReactiveObjC",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/v8_context_snapshot.arm64.bin",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Libraries/libffmpeg.dylib",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/icudtl.dat",
+        "/System/Library/PrivateFrameworks/DesignLibrary.framework/Versions/A/Resources/Assets.car",
+        "/System/Library/Frameworks/AppKit.framework/Versions/C/Resources/Common.loctable",
+        "/usr/lib/libobjc-trampolines.dylib",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/keytar/build/Release/keytar.node",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/@img/sharp-darwin-arm64/lib/sharp-darwin-arm64-0.35.5.node",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/chrome_100_percent.pak",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/chrome_200_percent.pak",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/en.lproj/locale.pak",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/resources.pak",
+        "/System/Library/Frameworks/AppKit.framework/Versions/C/Resources/InputManager.loctable",
+        "/System/Library/Frameworks/AppKit.framework/Versions/C/Resources/MenuCommands.loctable",
+        "/System/Library/Frameworks/AppKit.framework/Versions/C/Resources/DictationManager.loctable",
+        "/System/Library/Frameworks/AppKit.framework/Versions/C/Resources/WritingTools.loctable",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/@img/sharp-libvips-darwin-arm64/lib/libvips-cpp.8.18.7.dylib",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/sqlite-vec-darwin-arm64/vec0.dylib",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework",
+        "/System/Library/PrivateFrameworks/SFSymbols.framework/Versions/A/Resources/CoreGlyphs.bundle/Contents/Resources/Assets.car",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/better-sqlite3/build/Release/better_sqlite3.node",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/onnxruntime_binding.node",
+        "/System/Library/PrivateFrameworks/SFSymbols.framework/Versions/A/Resources/CoreGlyphsPrivate.bundle/Contents/Resources/Assets.car",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/libonnxruntime.1.22.0.dylib",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/icudtl.dat",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/v8_context_snapshot.arm64.bin",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/chrome_100_percent.pak",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/chrome_200_percent.pak",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/en.lproj/locale.pak",
+        "/Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/resources.pak"
+      ]
+    },
+    "sckWindowList": {
+      "ok": true,
+      "error": null,
+      "windowCount": 21,
+      "overlayListed": true
+    }
+  },
+  "perStack": {
+    "screencapture": {
+      "n": 30,
+      "mean": 0,
+      "median": 0,
+      "stdev": 0,
+      "min": 0,
+      "max": 0,
+      "p95": 0,
+      "values": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "sck": {
+      "n": 30,
+      "mean": 0,
+      "median": 0,
+      "stdev": 0,
+      "min": 0,
+      "max": 0,
+      "p95": 0,
+      "values": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "sckStream": {
+      "n": 30,
+      "mean": 0,
+      "median": 0,
+      "stdev": 0,
+      "min": 0,
+      "max": 0,
+      "p95": 0,
+      "values": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "ffmpeg": {
+      "n": 30,
+      "mean": 0.9985005632250018,
+      "median": 0.9985005632250024,
+      "stdev": 5.551115123125783e-16,
+      "min": 0.9985005632250024,
+      "max": 0.9985005632250024,
+      "p95": 0.9985005632250024,
+      "values": [
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024,
+        0.9985005632250024
+      ]
+    },
+    "desktopCapturer": {
+      "n": 30,
+      "mean": 0,
+      "median": 0,
+      "stdev": 0,
+      "min": 0,
+      "max": 0,
+      "p95": 0,
+      "values": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "getDisplayMedia": {
+      "n": 30,
+      "mean": 0,
+      "median": 0,
+      "stdev": 0,
+      "min": 0,
+      "max": 0,
+      "p95": 0,
+      "values": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  "hiddenStack": {
+    "screencapture": {
+      "n": 30,
+      "mean": 0,
+      "median": 0,
+      "stdev": 0,
+      "min": 0,
+      "max": 0,
+      "p95": 0,
+      "values": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "sck": {
+      "n": 30,
+      "mean": 0,
+      "median": 0,
+      "stdev": 0,
+      "min": 0,
+      "max": 0,
+      "p95": 0,
+      "values": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "sckStream": {
+      "n": 30,
+      "mean": 0,
+      "median": 0,
+      "stdev": 0,
+      "min": 0,
+      "max": 0,
+      "p95": 0,
+      "values": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "ffmpeg": {
+      "n": 30,
+      "mean": 0,
+      "median": 0,
+      "stdev": 0,
+      "min": 0,
+      "max": 0,
+      "p95": 0,
+      "values": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "desktopCapturer": {
+      "n": 30,
+      "mean": 0,
+      "median": 0,
+      "stdev": 0,
+      "min": 0,
+      "max": 0,
+      "p95": 0,
+      "values": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "getDisplayMedia": {
+      "n": 30,
+      "mean": 0,
+      "median": 0,
+      "stdev": 0,
+      "min": 0,
+      "max": 0,
+      "p95": 0,
+      "values": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  "runs": [
+    {
+      "run": 1,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": 0.085,
+        "sck": 0.085,
+        "sckStream": 0.084984375,
+        "ffmpeg": 0.085,
+        "desktopCapturer": 0.085,
+        "getDisplayMedia": 0.085
+      },
+      "windows": [
+        {
+          "id": 39992,
+          "title": "corespeechd",
+          "layer": 3,
+          "alpha": 1,
+          "onscreen": false,
+          "bounds": {
+            "height": 64,
+            "width": 141,
+            "x": -10000,
+            "y": -10000
+          }
+        },
+        {
+          "id": 39991,
+          "title": "corespeechd",
+          "layer": 3,
+          "alpha": 1,
+          "onscreen": false,
+          "bounds": {
+            "height": 214,
+            "width": 180,
+            "x": -10000,
+            "y": -10000
+          }
+        },
+        {
+          "id": 39990,
+          "title": "corespeechd",
+          "layer": 3,
+          "alpha": 1,
+          "onscreen": false,
+          "bounds": {
+            "height": 36,
+            "width": 36,
+            "x": 1048,
+            "y": 96
+          }
+        },
+        {
+          "id": 39989,
+          "title": "corespeechd",
+          "layer": 3,
+          "alpha": 1,
+          "onscreen": true,
+          "bounds": {
+            "height": 40,
+            "width": 150,
+            "x": 681,
+            "y": 74
+          }
+        },
+        {
+          "id": 39988,
+          "title": "corespeechd",
+          "layer": 3,
+          "alpha": 1,
+          "onscreen": true,
+          "bounds": {
+            "height": 228,
+            "width": 732,
+            "x": 390,
+            "y": 116
+          }
+        },
+        {
+          "id": 39986,
+          "title": "corespeechd",
+          "layer": 1000,
+          "alpha": 1,
+          "onscreen": false,
+          "bounds": {
+            "height": 982,
+            "width": 1512,
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": 39987,
+          "title": "corespeechd",
+          "layer": 0,
+          "alpha": 1,
+          "onscreen": false,
+          "bounds": {
+            "height": 800,
+            "width": 1200,
+            "x": 156,
+            "y": 78
+          }
+        }
+      ]
+    },
+    {
+      "run": 2,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 3,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 4,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 5,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 6,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 7,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 8,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 9,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 10,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 11,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 12,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 13,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 14,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 15,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 16,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 17,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 18,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 19,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 20,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 21,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 22,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 23,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 24,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 25,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 26,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 27,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 28,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 29,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": null,
+        "sck": null,
+        "sckStream": null,
+        "ffmpeg": null,
+        "desktopCapturer": null,
+        "getDisplayMedia": null
+      }
+    },
+    {
+      "run": 30,
+      "overlay": {
+        "id": 39988,
+        "bounds": {
+          "height": 228,
+          "width": 732,
+          "x": 390,
+          "y": 116
+        },
+        "layer": 3,
+        "alpha": 1
+      },
+      "capturePoints": {
+        "x": 390,
+        "y": 116,
+        "width": 732,
+        "height": 228
+      },
+      "stacks": {
+        "screencapture": {
+          "kind": "windowserver",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sck": {
+          "kind": "screencapturekit-still",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "sckStream": {
+          "kind": "screencapturekit-stream",
+          "capture": {
+            "width": 1512,
+            "height": 982
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "ffmpeg": {
+          "kind": "avfoundation",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0.9985005632250024,
+          "hiddenFraction": 0,
+          "diffFraction": 0.998821122135941
+        },
+        "desktopCapturer": {
+          "kind": "chromium",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "getDisplayMedia": {
+          "kind": "webrtc",
+          "capture": {
+            "width": 3024,
+            "height": 1964
+          },
+          "fraction": 0,
+          "hiddenFraction": 0,
+          "diffFraction": 0
+        },
+        "windowcapture-l": {
+          "kind": "windowserver-window",
+          "imageCreated": false,
+          "error": ""
+        }
+      },
+      "probeVisible": {
+        "screencapture": 0.085,
+        "sck": 0.085,
+        "sckStream": 0.084984375,
+        "ffmpeg": 0.085,
+        "desktopCapturer": 0.085,
+        "getDisplayMedia": 0.085
+      },
+      "windows": [
+        {
+          "id": 39992,
+          "title": "corespeechd",
+          "layer": 3,
+          "alpha": 1,
+          "onscreen": false,
+          "bounds": {
+            "height": 64,
+            "width": 141,
+            "x": -10000,
+            "y": -10000
+          }
+        },
+        {
+          "id": 39991,
+          "title": "corespeechd",
+          "layer": 3,
+          "alpha": 1,
+          "onscreen": false,
+          "bounds": {
+            "height": 214,
+            "width": 180,
+            "x": -10000,
+            "y": -10000
+          }
+        },
+        {
+          "id": 39990,
+          "title": "corespeechd",
+          "layer": 3,
+          "alpha": 1,
+          "onscreen": false,
+          "bounds": {
+            "height": 36,
+            "width": 36,
+            "x": 1048,
+            "y": 96
+          }
+        },
+        {
+          "id": 39989,
+          "title": "corespeechd",
+          "layer": 3,
+          "alpha": 1,
+          "onscreen": true,
+          "bounds": {
+            "height": 40,
+            "width": 150,
+            "x": 681,
+            "y": 74
+          }
+        },
+        {
+          "id": 39988,
+          "title": "corespeechd",
+          "layer": 3,
+          "alpha": 1,
+          "onscreen": true,
+          "bounds": {
+            "height": 228,
+            "width": 732,
+            "x": 390,
+            "y": 116
+          }
+        },
+        {
+          "id": 39986,
+          "title": "corespeechd",
+          "layer": 1000,
+          "alpha": 1,
+          "onscreen": false,
+          "bounds": {
+            "height": 982,
+            "width": 1512,
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": 39987,
+          "title": "corespeechd",
+          "layer": 0,
+          "alpha": 1,
+          "onscreen": false,
+          "bounds": {
+            "height": 800,
+            "width": 1200,
+            "x": 156,
+            "y": 78
+          }
+        }
+      ]
+    }
+  ],
+  "artifacts": {
+    "images": "docs/audit/artifacts/proctor-sim-2026-12-04/images",
+    "appLog": "docs/audit/artifacts/proctor-sim-2026-12-04/app.log"
+  }
+}

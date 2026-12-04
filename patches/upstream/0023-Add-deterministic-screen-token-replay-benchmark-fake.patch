@@ -1,0 +1,1213 @@
+From 58536cb8b168c370853d9e57c701e6448942ad70 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:28:13 -0500
+Subject: [PATCH 023/130] Add deterministic screen token-replay benchmark (fake
+ provider, real optimizer/dHash modules) and harness test
+
+---
+ benchmarks/screen-token-replay/README.md      |  71 ++++
+ benchmarks/screen-token-replay/changeGate.mjs |  87 +++++
+ benchmarks/screen-token-replay/fixtures.mjs   | 221 +++++++++++
+ benchmarks/screen-token-replay/replay.mjs     | 364 ++++++++++++++++++
+ benchmarks/screen-token-replay/tokenModel.mjs | 125 ++++++
+ .../__tests__/TokenReplayBenchmark.test.mjs   | 173 +++++++++
+ package.json                                  |   1 +
+ scripts/bench-token-replay.mjs                |  94 +++++
+ 8 files changed, 1136 insertions(+)
+ create mode 100644 benchmarks/screen-token-replay/README.md
+ create mode 100644 benchmarks/screen-token-replay/changeGate.mjs
+ create mode 100644 benchmarks/screen-token-replay/fixtures.mjs
+ create mode 100644 benchmarks/screen-token-replay/replay.mjs
+ create mode 100644 benchmarks/screen-token-replay/tokenModel.mjs
+ create mode 100644 electron/services/__tests__/TokenReplayBenchmark.test.mjs
+ create mode 100644 scripts/bench-token-replay.mjs
+
+diff --git a/benchmarks/screen-token-replay/README.md b/benchmarks/screen-token-replay/README.md
+new file mode 100644
+index 00000000..fbfa8bb0
+--- /dev/null
++++ b/benchmarks/screen-token-replay/README.md
+@@ -0,0 +1,71 @@
++# screen-token-replay
++
++Deterministic replay benchmark for the screen -> vision-LLM path. It answers three questions
++without a network, an API key or a GUI:
++
++1. How many tokens does a session of N captures cost today (baseline) versus with a
++   cross-turn change gate (proposed)?
++2. What is the per-call image-token ceiling of each optimizer profile?
++3. Do the local stages (decode -> dHash -> crop -> resize/JPEG) fit in one second?
++
++```
++NATIVELY_CORE_SMOKE=1 node scripts/build-electron.js      # builds dist-electron (once)
++npm run bench:token-replay                                # 8 scenarios x baseline+proposed, 1080p, 60 frames
++node scripts/bench-token-replay.mjs --help                # flags: --frames --size --seed --scenarios
++                                                          #   --strategies=baseline,proposed,batch_dedupe
++                                                          #   --profile --no-roi --prepass --min-blocks --dhash
++node --test electron/services/__tests__/TokenReplayBenchmark.test.mjs
++```
++
++## What is real, what is fake
++
++| Real (built `dist-electron`)                                  | Fake / modelled                                         |
++| ------------------------------------------------------------- | ------------------------------------------------------- |
++| `ImageOptimizer` (sharp resize + mozjpeg, temp file)          | the provider: counts tokens, returns canned text        |
++| `ScreenUnderstandingService` (sha256 cache, prompts, chain)   | token counts: vendors' published formulas (`tokenModel.mjs`) |
++| `preparedJpeg` (the answer's upload JPEG, 1536px q80)         | prompt tokens: chars/4, answer system prompt = legacy base prompt length |
++| `PerceptualHash` (dHash, `dedupeUnchangedFrames`)             | output tokens: assumed lengths (printed with the results) |
++|                                                               | `ScreenshotDescriptionStore` (SQLite): an exact-sha256 `Set` |
++|                                                               | frames: synthetic, seeded, generated in memory          |
++
++Everything is an ESTIMATE of billed tokens. Nothing measures a provider's invoice.
++
++## Strategies
++
++* `baseline` - today: every capture is answered (image uploaded) and recorded
++  (`transcribeScreenForMemory`), de-duplicated only by exact-bytes sha256 (record store,
++  single-entry `ScreenUnderstandingService` cache).
++* `batch_dedupe` - `dedupeUnchangedFrames` (dHash threshold 0), the only dHash use in the app
++  (`ProcessingHelper.processScreenshots`, not on the live answer path), applied to the session.
++* `proposed` - `changeGate.mjs`: compare against the last SENT frame with dHash (global change)
++  plus a 64x36 luma block grid (local change); send changed frames through one shared optimizer
++  encode; crop to the changed region when that is cheaper in tokens; a full frame every 5th send.
++
++## Scenarios (ground truth `real` / `version` in `fixtures.mjs`)
++
++`static` (identical bytes), `static_noise` (clock tick + caret blink + codec noise),
++`periodic_change`, `typing`, `scroll` (every frame real: the control), `window_switch`,
++`dialog_burst`, `mixed`. A frame is `real` when a viewer would say the content changed.
++
++## Reading the output
++
++* `miss` = real frames the strategy did not send. A gate that saves tokens by dropping real
++  changes is a regression: watch this column first.
++* `crit` latency = what the answer waits for (hash/gate + image prep); `tot` includes the
++  record's work. `dRSS` is the strategy's high-water mark above its start (the first run after
++  warm-up still absorbs allocator growth, so compare magnitudes, not decimals).
++* `verdicts` in the JSON: (a) duplicates >= 70% fewer tokens, (b) image tokens within the
++  profile ceiling, (c) local p95 < 1 s. (c) excludes `desktopCapturer` and overlay IPC.
++
++## Sources for the formulas (fetched 2026-12-03)
++
++* OpenAI tiles / 32px patches: https://developers.openai.com/api/docs/guides/images-vision
++* Anthropic 28px patches (standard 1568px/1568 tokens, hi-res 2576px/4784): https://platform.claude.com/docs/en/build-with-claude/vision
++* Gemini 258/tile: https://ai.google.dev/gemini-api/docs/image-understanding
++  (Gemini 3 `media_resolution` budgets and the 256..768 crop-unit clamp are NOT verified.)
++
++## Disk
++
++Frames and optimizer output go only under `/tmp/audit/token-replay` (override with
++`NATIVELY_BENCH_DIR`; Windows defaults to `%TEMP%\natively-token-replay`) and are removed on exit.
++Nothing screen-like is committed.
+diff --git a/benchmarks/screen-token-replay/changeGate.mjs b/benchmarks/screen-token-replay/changeGate.mjs
+new file mode 100644
+index 00000000..5ed2147d
+--- /dev/null
++++ b/benchmarks/screen-token-replay/changeGate.mjs
+@@ -0,0 +1,87 @@
++// PROPOSED cross-turn change gate + ROI crop: pure helpers, no I/O, no sharp.
++//
++// The lead may promote this into electron/ if it proves out; until then it lives next to
++// the benchmark. It only uses the dHash primitives that already exist
++// (electron/services/screen/PerceptualHash.ts) plus a coarse 64x36 luma block grid:
++//
++//   dHash (64 bit) answers "did the WHOLE screen change?" (window switch, scroll, new page);
++//   it is blind to a new paragraph or a dialog (a 9x8 thumbnail averages them away).
++//   The block grid answers "did enough of the screen change?": a clock tick touches 3-4
++//   of the 2304 cells, a new text line 10-25, a dialog 150+. The gate says SEND when
++//   either signal fires. It always compares against the last frame it SENT, never the
++//   previous capture, so slow drift cannot accumulate past the threshold unnoticed.
++//
++// shortcut: block means are blind to a change that keeps every cell's mean (a one-letter
++// edit). Upgrade: add a per-cell edge-energy or 2-pass hash only if that miss shows up
++// in the benchmark's `missedReal` column on real captures.
++
++export const GRID_W = 64;
++export const GRID_H = 36;
++
++export const DEFAULT_GATE = Object.freeze({
++  dhashThreshold: 6, // hamming bits; existing code uses 10 (FrameDeduper) / 0 (batch dedupe)
++  blockEps: 10, // luma levels a cell's mean must move to count as changed
++  minChangedBlocks: 8, // ~0.35% of the screen: above clock/caret noise, below one new text line
++  roi: true,
++  roiMaxAreaFraction: 0.3, // crop only when the changed bbox is at most this share of the frame
++  roiPadPx: 32,
++  roiMinW: 384,
++  roiMinH: 256,
++  roiMinSavings: 0.2, // crop only if it costs >= 20% fewer image tokens than the full frame (checked per provider rule)
++  fullEvery: 5, // every Nth SENT frame is a full frame so the model's context is refreshed
++});
++
++/** Count cells whose mean moved by more than blockEps, and their bounding box in grid cells. */
++export function diffGrids(prev, next, blockEps) {
++  let count = 0, x0 = GRID_W, y0 = GRID_H, x1 = -1, y1 = -1;
++  for (let y = 0; y < GRID_H; y++) {
++    for (let x = 0; x < GRID_W; x++) {
++      const i = y * GRID_W + x;
++      if (Math.abs(prev[i] - next[i]) > blockEps) {
++        count++;
++        if (x < x0) x0 = x;
++        if (x > x1) x1 = x;
++        if (y < y0) y0 = y;
++        if (y > y1) y1 = y;
++      }
++    }
++  }
++  return { count, bbox: count ? { x0, y0, x1, y1 } : null };
++}
++
++/**
++ * Decide whether to send `sig` ({hash, grid}) given the last SENT signature.
++ * `hamming` is PerceptualHash.hammingDistance, injected so this file stays dependency-free.
++ */
++export function decideGate(lastSent, sig, hamming, params = DEFAULT_GATE) {
++  if (!lastSent) return { send: true, reason: 'first', dhashDistance: 0, changedBlocks: 0, bbox: null };
++  const dhashDistance = hamming(lastSent.hash, sig.hash);
++  const { count, bbox } = diffGrids(lastSent.grid, sig.grid, params.blockEps);
++  if (dhashDistance > params.dhashThreshold) return { send: true, reason: 'dhash', dhashDistance, changedBlocks: count, bbox };
++  if (count >= params.minChangedBlocks) return { send: true, reason: 'blocks', dhashDistance, changedBlocks: count, bbox };
++  return { send: false, reason: 'unchanged', dhashDistance, changedBlocks: count, bbox };
++}
++
++/**
++ * Pixel crop rect for a changed bbox (grid cells) on a width x height frame, padded and
++ * grown to the minimum size, or null when the region is too large to be worth cropping.
++ */
++export function roiRect(bbox, width, height, params = DEFAULT_GATE) {
++  if (!bbox) return null;
++  const cw = width / GRID_W, ch = height / GRID_H;
++  let left = bbox.x0 * cw - params.roiPadPx, top = bbox.y0 * ch - params.roiPadPx;
++  let right = (bbox.x1 + 1) * cw + params.roiPadPx, bottom = (bbox.y1 + 1) * ch + params.roiPadPx;
++  const grow = (lo, hi, min, max) => {
++    if (hi - lo < min) { const mid = (lo + hi) / 2; lo = mid - min / 2; hi = mid + min / 2; }
++    if (lo < 0) { hi -= lo; lo = 0; }
++    if (hi > max) { lo -= hi - max; hi = max; }
++    return [Math.max(0, lo), Math.min(max, hi)];
++  };
++  [left, right] = grow(left, right, Math.min(params.roiMinW, width), width);
++  [top, bottom] = grow(top, bottom, Math.min(params.roiMinH, height), height);
++  const rect = { left: Math.floor(left), top: Math.floor(top), width: Math.ceil(right - left), height: Math.ceil(bottom - top) };
++  rect.width = Math.min(rect.width, width - rect.left);
++  rect.height = Math.min(rect.height, height - rect.top);
++  const areaFraction = (rect.width * rect.height) / (width * height);
++  return areaFraction <= params.roiMaxAreaFraction ? { ...rect, areaFraction } : null;
++}
+diff --git a/benchmarks/screen-token-replay/fixtures.mjs b/benchmarks/screen-token-replay/fixtures.mjs
+new file mode 100644
+index 00000000..a737f09b
+--- /dev/null
++++ b/benchmarks/screen-token-replay/fixtures.mjs
+@@ -0,0 +1,221 @@
++// Deterministic synthetic screen sessions, generated IN MEMORY (never committed).
++//
++// Everything is derived from one seeded PRNG, so a (scenario, size, frames, seed) tuple
++// always yields byte-identical PNGs. Frames look like screens to the change gate (flat
++// UI, text-like bars, a photo-like noisy panel so PNG decode cost is realistic) but are
++// not real screens. The caller writes them to disk ONLY under /tmp/audit.
++//
++// Each frame carries ground truth: `real` = a viewer would say the screen's content
++// changed since the previous frame (a duplicate is clock/caret/codec noise only), and
++// `version` = how many real changes happened so far (staleness accounting).
++
++import sharp from 'sharp';
++
++/** mulberry32: tiny seeded PRNG, 32-bit state, returns floats in [0,1). */
++export function mulberry32(seed) {
++  let a = seed >>> 0;
++  return () => {
++    a = (a + 0x6d2b79f5) >>> 0;
++    let t = a;
++    t = Math.imul(t ^ (t >>> 15), t | 1);
++    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
++    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
++  };
++}
++
++const THEMES = [
++  { bg: [244, 244, 246], bar: [232, 232, 236], side: [225, 227, 232], ink: [40, 44, 52], box: [255, 255, 255] },
++  { bg: [30, 31, 36], bar: [24, 25, 29], side: [37, 39, 46], ink: [200, 205, 215], box: [48, 50, 58] },
++  { bg: [250, 246, 238], bar: [236, 230, 218], side: [240, 232, 218], ink: [70, 52, 38], box: [255, 252, 246] },
++];
++
++class Canvas {
++  constructor(w, h) {
++    this.w = w;
++    this.h = h;
++    this.buf = Buffer.alloc(w * h * 3);
++  }
++
++  rect(x, y, w, h, color) {
++    const x0 = Math.max(0, Math.round(x)), x1 = Math.min(this.w, Math.round(x + w));
++    const y0 = Math.max(0, Math.round(y)), y1 = Math.min(this.h, Math.round(y + h));
++    if (x1 <= x0) return;
++    const c = Buffer.from(color);
++    for (let yy = y0; yy < y1; yy++) this.buf.fill(c, (yy * this.w + x0) * 3, (yy * this.w + x1) * 3);
++  }
++}
++
++/** One scene: chrome + sidebar + editor of text-like bars + a static photo-like panel. */
++function makeScene(w, h, variant, rng) {
++  const u = h / 1080;
++  const th = THEMES[variant % THEMES.length];
++  const c = new Canvas(w, h);
++  c.rect(0, 0, w, h, th.bg);
++  c.rect(0, 0, w, 24 * u, th.bar);
++  c.rect(0, 24 * u, 220 * u, h, th.side);
++  // The editor stops at 64% of the width so the photo-like panel on the right is never wiped by a line redraw.
++  const ed = { x: 240 * u, y: 48 * u, w: w * 0.64 - 240 * u, h: h - 72 * u, lineH: Math.max(4, Math.round(22 * u)) };
++  ed.lines = Math.floor(ed.h / ed.lineH);
++  // Static photo-like panel (wallpaper / video thumbnail): smooth gradient + seeded noise.
++  const px = Math.round(w * 0.66), py = Math.round(h * 0.12), pw = Math.round(w * 0.32), ph = Math.round(h * 0.7);
++  for (let y = py; y < py + ph; y++) {
++    for (let x = px; x < px + pw; x++) {
++      const o = (y * w + x) * 3;
++      const g = 90 + ((x - px) / pw) * 90 + ((y - py) / ph) * 40;
++      c.buf[o] = clamp8(g + (rng() - 0.5) * 60);
++      c.buf[o + 1] = clamp8(g * 0.9 + (rng() - 0.5) * 60);
++      c.buf[o + 2] = clamp8(g * 0.8 + (rng() - 0.5) * 60);
++    }
++  }
++  const scene = { c, th, u, ed, nextLine: 0, w, h, variant };
++  for (let i = 0; i < ed.lines; i++) drawLine(scene, i, rng, 0.7);
++  scene.nextLine = ed.lines;
++  return scene;
++}
++
++const clamp8 = (v) => (v < 0 ? 0 : v > 255 ? 255 : v | 0);
++
++/** A text-like line: indent + words as bars. `maxFrac` = longest the line may be (0..1 of the editor width). */
++function drawLine(scene, lineIdx, rng, maxFrac) {
++  const { c, th, u, ed } = scene;
++  const y = ed.y + lineIdx * ed.lineH;
++  c.rect(ed.x, y, ed.w, ed.lineH, th.bg); // clear the row first
++  let x = ed.x + Math.floor(rng() * 4) * 28 * u;
++  const limit = ed.x + ed.w * maxFrac;
++  while (x < limit) {
++    const bw = (24 + rng() * 90) * u;
++    if (x + bw > limit) break;
++    c.rect(x, y + 4 * u, bw, Math.max(2, 12 * u), th.ink);
++    x += bw + 10 * u;
++  }
++}
++
++/** Menubar clock + caret + sparse +/-2 level codec noise: pixel-different, visually identical. */
++function noiseFrame(scene, rng, i) {
++  const { c, th, u, w, h, ed } = scene;
++  const cx = w - 96 * u, cy = 4 * u;
++  c.rect(cx, cy, 80 * u, 16 * u, th.bar);
++  for (let d = 0; d < 4; d++) for (let b = 0; b < 3; b++) if (rng() < 0.6) c.rect(cx + d * 20 * u, cy + b * 5 * u, 12 * u, 3 * u, th.ink);
++  const caretLine = Math.min(ed.lines - 1, 3);
++  c.rect(ed.x - 6 * u, ed.y + caretLine * ed.lineH + 3 * u, 2 * u, 14 * u, i % 2 ? th.ink : th.bg);
++  const n = Math.floor((w * h) / 2000);
++  for (let k = 0; k < n; k++) {
++    const o = Math.floor(rng() * w * h) * 3 + Math.floor(rng() * 3);
++    c.buf[o] = clamp8(c.buf[o] + (rng() < 0.5 ? -2 : 2));
++  }
++}
++
++function scrollUp(scene, lines, rng) {
++  const { c, ed } = scene;
++  const dy = lines * ed.lineH, rowBytes = Math.round(ed.w) * 3, x0 = Math.round(ed.x) * 3;
++  for (let y = Math.round(ed.y); y + dy < Math.round(ed.y + ed.h); y++) {
++    c.buf.copy(c.buf, y * c.w * 3 + x0, (y + dy) * c.w * 3 + x0, (y + dy) * c.w * 3 + x0 + rowBytes);
++  }
++  for (let i = 0; i < lines; i++) drawLine(scene, ed.lines - 1 - i, rng, 0.7);
++}
++
++function openDialog(scene, rng) {
++  const { c, th, u, w, h } = scene;
++  const dw = w * 0.36, dh = h * 0.24, dx = (w - dw) / 2, dy = (h - dh) / 2;
++  const saved = Buffer.alloc(Math.round(dh) * Math.round(dw) * 3);
++  for (let y = 0; y < Math.round(dh); y++) c.buf.copy(saved, y * Math.round(dw) * 3, ((Math.round(dy) + y) * w + Math.round(dx)) * 3, ((Math.round(dy) + y) * w + Math.round(dx) + Math.round(dw)) * 3);
++  c.rect(dx - 2 * u, dy - 2 * u, dw + 4 * u, dh + 4 * u, th.ink);
++  c.rect(dx, dy, dw, dh, th.box);
++  for (let i = 0; i < 4; i++) c.rect(dx + 16 * u, dy + (16 + i * 30) * u, (80 + rng() * (dw / u - 140)) * u, 12 * u, th.ink);
++  c.rect(dx + dw - 110 * u, dy + dh - 40 * u, 90 * u, 24 * u, th.ink);
++  return { dx: Math.round(dx), dy: Math.round(dy), dw: Math.round(dw), dh: Math.round(dh), saved };
++}
++
++function closeDialog(scene, d) {
++  const { c, w } = scene;
++  for (let y = 0; y < d.dh; y++) d.saved.copy(c.buf, ((d.dy + y) * w + d.dx) * 3, y * d.dw * 3, (y + 1) * d.dw * 3);
++}
++
++export const SCENARIOS = ['static', 'static_noise', 'periodic_change', 'typing', 'scroll', 'window_switch', 'dialog_burst', 'mixed'];
++
++/** Which ops happen at frame i: [{op, ...}]. Pure data so the plan is inspectable. */
++function planFor(name, frames) {
++  const plan = Array.from({ length: frames }, () => []);
++  const at = (i, op) => { if (i < frames) plan[i].push(op); };
++  switch (name) {
++    case 'static': break;
++    case 'static_noise': for (let i = 0; i < frames; i++) at(i, { op: 'noise' }); break;
++    case 'periodic_change':
++      for (let i = 0; i < frames; i++) { at(i, { op: 'noise' }); if (i > 0 && i % 10 === 0) at(i, { op: 'lines', n: 3, frac: 0.7 }); }
++      break;
++    case 'typing':
++      for (let i = 0; i < frames; i++) { at(i, { op: 'noise' }); if (i > 0 && i % 4 === 0) at(i, { op: 'lines', n: 1, frac: 0.3 }); }
++      break;
++    case 'scroll':
++      for (let i = 0; i < frames; i++) { at(i, { op: 'noise' }); if (i > 0) at(i, { op: 'scroll', n: 3 }); }
++      break;
++    case 'window_switch':
++      for (let i = 0; i < frames; i++) { at(i, { op: 'noise' }); if (i > 0 && i % 6 === 0) at(i, { op: 'switch', variant: [0, 1, 0, 2][(i / 6) % 4] }); }
++      break;
++    case 'dialog_burst':
++      for (let i = 0; i < frames; i++) at(i, { op: 'noise' });
++      for (let k = 8; k + 5 < frames; k += 16) { at(k, { op: 'dialog' }); at(k + 5, { op: 'undialog' }); }
++      break;
++    case 'mixed': {
++      for (let i = 0; i < frames; i++) at(i, { op: 'noise' });
++      const f = (x) => Math.floor((x * frames) / 60); // positions scale with the frame count
++      at(f(20), { op: 'lines', n: 2, frac: 0.7 });
++      at(f(28), { op: 'dialog' });
++      at(f(33), { op: 'undialog' });
++      for (let i = f(34); i < f(40); i++) at(i, { op: 'scroll', n: 3 });
++      at(f(40), { op: 'switch', variant: 1 });
++      at(f(51), { op: 'switch', variant: 0 });
++      break;
++    }
++    default: throw new Error(`unknown scenario: ${name}`);
++  }
++  return plan;
++}
++
++const REAL_OPS = new Set(['lines', 'scroll', 'switch', 'dialog', 'undialog']);
++
++/**
++ * Generate a scenario. Returns { name, width, height, frames: [{ png, real, version, ops }] }.
++ * `png` is an encoded PNG Buffer (what captureWithDesktopCapturer writes).
++ */
++export async function generateScenario(name, { width = 1920, height = 1080, frames = 60, seed = 1337 } = {}) {
++  const rng = mulberry32(seed);
++  const plan = planFor(name, frames);
++  const scenes = new Map();
++  const sceneFor = (v) => {
++    if (!scenes.has(v)) scenes.set(v, makeScene(width, height, v, mulberry32(seed + 1000 + v)));
++    return scenes.get(v);
++  };
++  let scene = sceneFor(0);
++  let dialog = null;
++  let version = 0;
++  const out = [];
++  const pending = [];
++  const encode = (buf) => sharp(buf, { raw: { width, height, channels: 3 } }).png({ compressionLevel: 1 }).toBuffer();
++  let staticPng = null;
++  for (let i = 0; i < frames; i++) {
++    let real = i === 0;
++    for (const step of plan[i]) {
++      if (REAL_OPS.has(step.op)) real = true;
++      if (step.op === 'noise') noiseFrame(scene, rng, i);
++      else if (step.op === 'lines') for (let k = 0; k < step.n; k++) { drawLine(scene, scene.nextLine++ % scene.ed.lines, rng, step.frac); }
++      else if (step.op === 'scroll') scrollUp(scene, step.n, rng);
++      else if (step.op === 'switch') { scene = sceneFor(step.variant); }
++      else if (step.op === 'dialog') dialog = openDialog(scene, rng);
++      else if (step.op === 'undialog' && dialog) { closeDialog(scene, dialog); dialog = null; }
++    }
++    if (real) version++;
++    const frame = { png: null, real, version, ops: plan[i].map((s) => s.op) };
++    out.push(frame);
++    if (name === 'static') {
++      // Pixel-identical frames share one encode (same bytes => same sha256, like a real static capture).
++      if (!staticPng) staticPng = encode(Buffer.from(scene.c.buf));
++      pending.push(staticPng.then((p) => { frame.png = p; }));
++    } else {
++      pending.push(encode(Buffer.from(scene.c.buf)).then((p) => { frame.png = p; }));
++    }
++    if (pending.length >= 8) await Promise.all(pending.splice(0));
++  }
++  await Promise.all(pending);
++  return { name, width, height, frames: out };
++}
+diff --git a/benchmarks/screen-token-replay/replay.mjs b/benchmarks/screen-token-replay/replay.mjs
+new file mode 100644
+index 00000000..c8c82034
+--- /dev/null
++++ b/benchmarks/screen-token-replay/replay.mjs
+@@ -0,0 +1,364 @@
++// Replay engine for the screen -> vision-LLM token benchmark.
++//
++// It drives the REAL built modules (dist-electron) with a fake in-process provider:
++//   - ImageOptimizer            (resize + mozjpeg re-encode, writes its temp file)
++//   - ScreenUnderstandingService (hash, exact-bytes cache, prompts, fallback chain)
++//   - preparedJpeg              (the JPEG the live ANSWER uploads; LLMHelper.processImage)
++//   - PerceptualHash            (dHash primitives, dedupeUnchangedFrames)
++// No network, no credentials: the provider only counts tokens with tokenModel.mjs.
++//
++// Disk: frames and optimizer output are written ONLY under `workDir` (default /tmp/audit/...)
++// and removed afterwards.
++
++import fs from 'node:fs';
++import fsp from 'node:fs/promises';
++import path from 'node:path';
++import crypto from 'node:crypto';
++import Module from 'node:module';
++import { pathToFileURL } from 'node:url';
++import sharp from 'sharp';
++import { GRID_W, GRID_H, DEFAULT_GATE, decideGate, roiRect } from './changeGate.mjs';
++import { PROVIDER_RULES, HEADLINE_PROVIDERS, imageTokens, approxTokens, profileDims } from './tokenModel.mjs';
++import { generateScenario } from './fixtures.mjs';
++
++/** Everything that is an assumption rather than a measurement. Printed with the results. */
++export const DEFAULT_ASSUMPTIONS = Object.freeze({
++  // Length of the legacy per-provider What-to-Answer base prompt (llm/prompts.ts), measured
++  // at load time. The V3-composed prompt actually sent live was NOT measured here.
++  answerSystemChars: 22407,
++  // Speech window cap (SPEECH_WINDOW_MAX_CHARS 6000) -- history/screen text come on top. ASSUMED.
++  answerUserChars: 6000,
++  // Live answers p100 = 2530 chars (liveDeadlines.ts); typical ~900. ASSUMED.
++  answerOutChars: 900,
++  // Screen record is a verbatim JSON transcription, capped ~8000 chars in the ring. ASSUMED.
++  recordOutChars: 4800,
++});
++
++export const ANSWER_JPEG = Object.freeze({ edge: 1536, quality: 80 }); // SCREEN_CAPTURE_JPEG (preparedJpeg.ts:27)
++
++const percentile = (arr, p) => {
++  if (!arr.length) return 0;
++  const s = [...arr].sort((a, b) => a - b);
++  return s[Math.min(s.length - 1, Math.ceil((p / 100) * s.length) - 1)];
++};
++const stats = (arr) => ({
++  n: arr.length,
++  p50: round(percentile(arr, 50)),
++  p95: round(percentile(arr, 95)),
++  max: round(arr.length ? Math.max(...arr) : 0),
++  mean: round(arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0),
++});
++const round = (n, d = 1) => Number(n.toFixed(d));
++const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
++
++/** Load the built modules with `electron` stubbed. Call restore() when finished. */
++export async function loadDist({ distRoot, userData }) {
++  process.env.NATIVELY_TEST_USER_DATA = userData;
++  const original = Module._load;
++  Module._load = function (request, parent, isMain) {
++    if (request === 'electron') return { app: { getPath: () => userData, isPackaged: false } };
++    return original.call(this, request, parent, isMain);
++  };
++  const imp = async (rel) => {
++    const ns = await import(pathToFileURL(path.join(distRoot, rel)).href);
++    return { ...ns.default, ...ns }; // CJS build: named exports and module.exports both resolve
++  };
++  const [PerceptualHash, ImageOptimizer, ScreenUnderstanding, preparedJpeg] = await Promise.all([
++    imp('services/screen/PerceptualHash.js'),
++    imp('services/screen/ImageOptimizer.js'),
++    imp('services/screen/ScreenUnderstandingService.js'),
++    imp('services/screen/preparedJpeg.js'),
++  ]);
++  let answerSystemChars = DEFAULT_ASSUMPTIONS.answerSystemChars;
++  try { answerSystemChars = (await imp('llm/prompts.js')).OPENAI_WHAT_TO_ANSWER_PROMPT.length; } catch { /* keep default */ }
++  return { PerceptualHash, ImageOptimizer, ScreenUnderstanding, preparedJpeg, answerSystemChars, restore: () => { Module._load = original; } };
++}
++
++/** Silence the app modules' console.log (one line per understand()) while measuring. */
++async function quiet(fn) {
++  const log = console.log;
++  console.log = () => {};
++  try { return await fn(); } finally { console.log = log; }
++}
++
++function newTally() {
++  const byProvider = {};
++  for (const id of Object.keys(PROVIDER_RULES)) byProvider[id] = { image: 0, prompt: 0, output: 0 };
++  return { calls: { answer: 0, record: 0, prepass: 0 }, imagesSent: 0, payloadBytes: 0, byProvider, maxImageTokens: Object.fromEntries(Object.keys(PROVIDER_RULES).map((k) => [k, 0])), maxImagePx: { w: 0, h: 0 } };
++}
++
++function addCall(tally, kind, { w, h, bytes = 0, sysChars, userChars, outChars }) {
++  tally.calls[kind]++;
++  tally.imagesSent++;
++  tally.payloadBytes += bytes;
++  tally.maxImagePx = { w: Math.max(tally.maxImagePx.w, w), h: Math.max(tally.maxImagePx.h, h) };
++  for (const id of Object.keys(PROVIDER_RULES)) {
++    const img = imageTokens(id, w, h);
++    tally.byProvider[id].image += img;
++    tally.byProvider[id].prompt += approxTokens(sysChars + userChars);
++    tally.byProvider[id].output += approxTokens(outChars);
++    tally.maxImageTokens[id] = Math.max(tally.maxImageTokens[id], img);
++  }
++}
++
++export const totalTokens = (tally, id) => tally.byProvider[id].image + tally.byProvider[id].prompt + tally.byProvider[id].output;
++
++/** Fake provider: records what the real chain handed it, returns a canned reply of the assumed size. */
++function makeFakeProvider(calls, recordReply, answerReply) {
++  return {
++    id: 'fake-vision', displayName: 'fake', modelId: 'fake-1', isLocal: false, isConfigured: true,
++    supportsVision: true, scopeAllowsScreenshots: true, hint: 'generic',
++    invoke: async ({ optimized, systemPrompt, userPrompt }) => {
++      calls.push({ w: optimized.width, h: optimized.height, bytes: optimized.byteSize, sysChars: systemPrompt.length, userChars: userPrompt.length });
++      return /Return JSON only/.test(userPrompt) ? recordReply : answerReply;
++    },
++  };
++}
++
++/** Decode once, derive the dHash thumbnail and the 64x36 block grid from the same raw pixels. */
++async function signature(png, P) {
++  const { data, info } = await sharp(png).removeAlpha().raw().toBuffer({ resolveWithObject: true });
++  const raw = { raw: { width: info.width, height: info.height, channels: 3 } };
++  const small = (w, h) => sharp(data, raw).resize(w, h, { fit: 'fill' }).grayscale().removeAlpha().raw().toBuffer();
++  const [g9, grid] = await Promise.all([small(P.DHASH_WIDTH, P.DHASH_HEIGHT), small(GRID_W, GRID_H)]);
++  return { hash: P.dHashFromGrayscale9x8(g9), grid: new Uint8Array(grid), raw: data, info };
++}
++
++/**
++ * Replay one scenario under one strategy. strategy = { name: 'baseline' | 'batch_dedupe' | 'proposed',
++ * profile, gate, prepass }.
++ */
++export async function replayScenario(scenario, strategy, ctx) {
++  const { dist, workDir, assumptions } = ctx;
++  const { PerceptualHash: P, ImageOptimizer, ScreenUnderstanding, preparedJpeg } = dist;
++  const run = `${scenario.name}-${strategy.name}`;
++  const shots = path.join(workDir, 'userData', 'screenshots');
++  const optDir = path.join(workDir, 'optimized', run);
++  await fsp.mkdir(shots, { recursive: true });
++  const optimizer = new ImageOptimizer.ImageOptimizer(optDir);
++  const service = new ScreenUnderstanding.ScreenUnderstandingService(optimizer);
++  const calls = [];
++  const recordReply = JSON.stringify({ screenType: 'ui', visibleSummary: 'synthetic', extractedText: 'x'.repeat(assumptions.recordOutChars), confidence: 0.9 });
++  const answerReply = 'y'.repeat(assumptions.answerOutChars);
++  const provider = makeFakeProvider(calls, recordReply, answerReply);
++  const gate = { ...DEFAULT_GATE, ...(strategy.gate || {}) };
++  const profile = strategy.profile || 'balanced';
++  const qualityFor = { fast: { qualityMode: 'fast' }, balanced: { qualityMode: 'balanced' }, best: { qualityMode: 'best' }, technical: { qualityMode: 'balanced', modeTemplateType: 'technical-interview' } }[profile];
++
++  const understand = (action, filePath) => service.understand({
++    modeId: 'bench', userAction: action, ...qualityFor, imagePaths: [filePath],
++    screenUnderstandingMode: 'vision_first',
++    providerPolicy: { allowScreenshots: true, __providersOverride: [provider] },
++  });
++  // Emulates ScreenshotDescriptionStore (SQLite, unavailable here): same key, exact-bytes sha256.
++  const store = new Set();
++
++  const tally = newTally();
++  const critical = [], total = [], gateMs = [], encodeMs = [];
++  const reasons = {};
++  let lastSent = null, sentSinceFull = 0, lastSentVersion = -1, staleRun = 0, maxStaleRun = 0, staleFrames = 0;
++  let sentReal = 0, realFrames = 0, framesSent = 0;
++  let peakRss = process.memoryUsage().rss;
++  const startRss = peakRss, startCpu = process.cpuUsage(), startWall = performance.now();
++  const sample = () => { peakRss = Math.max(peakRss, process.memoryUsage().rss); };
++
++  const answerCall = (w, h, bytes) => addCall(tally, 'answer', { w, h, bytes, sysChars: assumptions.answerSystemChars, userChars: assumptions.answerUserChars, outChars: assumptions.answerOutChars });
++  const recordCall = (c) => addCall(tally, 'record', { ...c, outChars: assumptions.recordOutChars });
++  const prepassCall = (c) => addCall(tally, 'prepass', { ...c, outChars: assumptions.answerOutChars });
++
++  /** What today's code does for one captured frame that reaches the model. */
++  const currentBehaviour = async (filePath, png) => {
++    const t0 = performance.now();
++    const jpeg = await preparedJpeg.preparedJpeg(filePath, ANSWER_JPEG);
++    const meta = await sharp(jpeg).metadata();
++    answerCall(meta.width, meta.height, jpeg.length);
++    jpeg.fill(0);
++    let tCrit = performance.now() - t0;
++    if (strategy.prepass) { // NATIVELY_SCREEN_PREPASS=on: single-entry exact-hash cache inside the service
++      const n = calls.length;
++      await quiet(() => understand('what_to_say', filePath));
++      if (calls.length > n) prepassCall(calls[n]);
++      tCrit = performance.now() - t0;
++    }
++    const sha = sha256(png);
++    if (!store.has(sha)) {
++      const n = calls.length;
++      await quiet(() => understand('transcribe', filePath));
++      if (calls.length > n) { recordCall(calls[n]); store.add(sha); }
++    }
++    return { critical: tCrit, total: performance.now() - t0 };
++  };
++
++  let frames = scenario.frames;
++  if (strategy.name === 'batch_dedupe') {
++    // ProcessingHelper.processScreenshots(): dHash(threshold 0) + brightness dedupe over one request's paths.
++    const paths = [];
++    for (let i = 0; i < frames.length; i++) {
++      const p = path.join(shots, `${run}-${i}.png`);
++      await fsp.writeFile(p, frames[i].png);
++      paths.push(p);
++    }
++    const t0 = performance.now();
++    const kept = new Set(await P.dedupeUnchangedFrames(paths));
++    gateMs.push((performance.now() - t0) / frames.length);
++    ctx.batchPaths = paths;
++    frames = frames.map((f, i) => ({ ...f, _keep: kept.has(paths[i]), _path: paths[i] }));
++  }
++
++  for (let i = 0; i < frames.length; i++) {
++    const f = frames[i];
++    const filePath = f._path || path.join(shots, `${run}-${i}.png`);
++    if (!f._path) await fsp.writeFile(filePath, f.png);
++    if (f.real) realFrames++;
++    let sent = true, frameCritical = 0, frameTotal = 0;
++
++    if (strategy.name === 'baseline') {
++      ({ critical: frameCritical, total: frameTotal } = await currentBehaviour(filePath, f.png));
++    } else if (strategy.name === 'batch_dedupe') {
++      sent = f._keep;
++      if (sent) ({ critical: frameCritical, total: frameTotal } = await currentBehaviour(filePath, f.png));
++    } else {
++      const tg = performance.now();
++      const sig = await signature(f.png, P);
++      const verdict = decideGate(lastSent, sig, P.hammingDistance, gate);
++      const dg = performance.now() - tg;
++      gateMs.push(dg);
++      reasons[verdict.reason] = (reasons[verdict.reason] || 0) + 1;
++      sent = verdict.send;
++      frameCritical = frameTotal = dg;
++      if (sent) {
++        const te = performance.now();
++        const sha = sha256(f.png);
++        const full = sentSinceFull === 0 || sentSinceFull >= gate.fullEvery;
++        let rect = gate.roi && !full && verdict.bbox ? roiRect(verdict.bbox, sig.info.width, sig.info.height, gate) : null;
++        if (rect) { // token-aware: a thin crop can cost MORE than the whole frame under Gemini's tile rule
++          const cost = (d) => HEADLINE_PROVIDERS.reduce((a, p) => a + imageTokens(p, d.w, d.h), 0);
++          if (cost(profileDims(profile, rect.width, rect.height)) > (1 - gate.roiMinSavings) * cost(profileDims(profile, sig.info.width, sig.info.height))) rect = null;
++        }
++        // Full-frame image shared by answer + record (same optimizer options + cache key as the chain).
++        const opt = await optimizer.optimize(filePath, { profile, provider: 'generic', cacheKey: sha });
++        let answerImg = { w: opt.width, h: opt.height, bytes: opt.byteSize };
++        let cropOpt = null, cropPath = null;
++        if (rect) {
++          cropPath = path.join(shots, `${run}-${i}-roi.png`);
++          await sharp(sig.raw, { raw: { width: sig.info.width, height: sig.info.height, channels: 3 } }).extract(rect).png({ compressionLevel: 1 }).toFile(cropPath);
++          cropOpt = await optimizer.optimize(cropPath, { profile, provider: 'generic' });
++          answerImg = { w: cropOpt.width, h: cropOpt.height, bytes: cropOpt.byteSize };
++        }
++        const encodeDone = performance.now();
++        encodeMs.push(encodeDone - te);
++        answerCall(answerImg.w, answerImg.h, answerImg.bytes);
++        frameCritical = dg + (encodeDone - te);
++        if (strategy.prepass) {
++          const n = calls.length;
++          await quiet(() => understand('what_to_say', filePath));
++          if (calls.length > n) prepassCall(calls[n]);
++        }
++        if (!store.has(sha)) {
++          const n = calls.length;
++          await quiet(() => understand('transcribe', filePath)); // optimizer cache hit: no second encode
++          if (calls.length > n) { recordCall(calls[n]); store.add(sha); }
++        }
++        frameTotal = dg + (performance.now() - te);
++        await optimizer.cleanup(opt);
++        if (cropOpt) await optimizer.cleanup(cropOpt);
++        if (cropPath) await fsp.rm(cropPath, { force: true });
++        sentSinceFull = rect ? sentSinceFull + 1 : 1;
++        lastSent = { hash: sig.hash, grid: sig.grid };
++      }
++    }
++
++    if (sent) {
++      framesSent++;
++      if (f.real) sentReal++;
++      lastSentVersion = f.version;
++    }
++    critical.push(frameCritical);
++    total.push(frameTotal);
++    if (f.version !== lastSentVersion) { staleFrames++; staleRun++; maxStaleRun = Math.max(maxStaleRun, staleRun); } else staleRun = 0;
++    if (!f._path) await fsp.rm(filePath, { force: true });
++    sample();
++  }
++  if (ctx.batchPaths) { await Promise.all(ctx.batchPaths.map((p) => fsp.rm(p, { force: true }))); ctx.batchPaths = null; }
++  await optimizer.cleanupAll();
++  await fsp.rm(optDir, { recursive: true, force: true });
++
++  const cpu = process.cpuUsage(startCpu);
++  return {
++    scenario: scenario.name, strategy: strategy.name, profile: strategy.name === 'proposed' ? profile : undefined,
++    framesIn: frames.length, framesSent: framesSent, realFrames, sentReal, missedReal: realFrames - sentReal,
++    staleFrames, maxStaleRun, calls: tally.calls, payloadBytes: tally.payloadBytes, maxImagePx: tally.maxImagePx,
++    maxImageTokens: tally.maxImageTokens,
++    tokens: Object.fromEntries(Object.keys(PROVIDER_RULES).map((id) => [id, { ...tally.byProvider[id], total: totalTokens(tally, id) }])),
++    gateReasons: reasons,
++    latencyMs: { criticalPath: stats(critical), totalLocal: stats(total), gate: stats(gateMs), encode: stats(encodeMs) },
++    rssDeltaMb: round((peakRss - startRss) / 1048576), cpuMs: round((cpu.user + cpu.system) / 1000), wallMs: round(performance.now() - startWall),
++  };
++}
++
++const reduction = (base, prop) => (base === 0 ? 0 : round((1 - prop / base) * 100));
++
++/** Run every (scenario x strategy) and compute the before/after deltas. */
++export async function runBenchmark({ dist, workDir, scenarios, strategies, size, frames, seed, assumptions = DEFAULT_ASSUMPTIONS, onProgress = () => {} }) {
++  const ctx = { dist, workDir, assumptions: { ...assumptions, answerSystemChars: dist.answerSystemChars ?? assumptions.answerSystemChars } };
++  const rows = [];
++  { // warm-up (sharp/libvips init, JIT, mozjpeg) so the first measured scenario is not charged for it
++    const warm = await generateScenario('static_noise', { width: size.width, height: size.height, frames: 3, seed });
++    for (const strategy of strategies) await replayScenario(warm, strategy, ctx);
++  }
++  for (const name of scenarios) {
++    const scenario = await generateScenario(name, { width: size.width, height: size.height, frames, seed });
++    const byStrategy = {};
++    for (const strategy of strategies) {
++      onProgress(`${name} / ${strategy.name}`);
++      if (global.gc) global.gc();
++      byStrategy[strategy.name] = await replayScenario(scenario, strategy, ctx);
++    }
++    const base = byStrategy.baseline;
++    const delta = {};
++    if (base) {
++      for (const [sname, res] of Object.entries(byStrategy)) {
++        if (sname === 'baseline') continue;
++        delta[sname] = {
++          imagesSaved: base.calls.answer + base.calls.record - (res.calls.answer + res.calls.record),
++          tokenReductionPct: Object.fromEntries(Object.keys(PROVIDER_RULES).map((id) => [id, reduction(base.tokens[id].total, res.tokens[id].total)])),
++          imageTokenReductionPct: Object.fromEntries(Object.keys(PROVIDER_RULES).map((id) => [id, reduction(base.tokens[id].image, res.tokens[id].image)])),
++        };
++      }
++    }
++    rows.push({ scenario: name, ...byStrategy, delta });
++  }
++  return { size, frames, seed, assumptions: ctx.assumptions, strategies: strategies.map((s) => ({ name: s.name, profile: s.profile, gate: s.gate })), rows };
++}
++
++const pad = (v, n) => String(v).padStart(n);
++const padR = (v, n) => String(v).padEnd(n);
++
++/** Plain-text tables for the CLI / report. */
++export function formatTables(result, providers = HEADLINE_PROVIDERS) {
++  const out = [];
++  const strategies = result.strategies.map((s) => s.name);
++  out.push(`size ${result.size.width}x${result.size.height}, ${result.frames} frames/scenario, seed ${result.seed}`);
++  out.push('');
++  out.push('TOKENS  (input image+prompt + assumed output; ESTIMATES from published formulas, no provider was called)');
++  out.push(padR('scenario', 16) + padR('strategy', 13) + pad('in', 4) + pad('sent', 5) + pad('real', 5) + pad('miss', 5) + providers.map((p) => pad(p, 14)).join('') + providers.map((p) => pad('red% ' + p.slice(0, 6), 14)).join(''));
++  for (const row of result.rows) {
++    for (const s of strategies) {
++      const r = row[s];
++      const d = row.delta[s];
++      out.push(padR(row.scenario, 16) + padR(s, 13) + pad(r.framesIn, 4) + pad(r.framesSent, 5) + pad(r.realFrames, 5) + pad(r.missedReal, 5)
++        + providers.map((p) => pad(r.tokens[p].total, 14)).join('')
++        + providers.map((p) => pad(d ? d.tokenReductionPct[p] + '%' : '-', 14)).join(''));
++    }
++  }
++  out.push('');
++  out.push('LOCAL LATENCY ms per capture (decode -> dHash/grid -> [crop] -> resize/JPEG encode), RSS delta, CPU');
++  out.push(padR('scenario', 16) + padR('strategy', 13) + pad('crit p50', 9) + pad('crit p95', 9) + pad('tot p50', 8) + pad('tot p95', 8) + pad('tot max', 8) + pad('dRSS MB', 8) + pad('cpu ms', 8) + pad('payloadKB', 10) + pad('maxImgPx', 11));
++  for (const row of result.rows) {
++    for (const s of strategies) {
++      const r = row[s];
++      out.push(padR(row.scenario, 16) + padR(s, 13) + pad(r.latencyMs.criticalPath.p50, 9) + pad(r.latencyMs.criticalPath.p95, 9) + pad(r.latencyMs.totalLocal.p50, 8) + pad(r.latencyMs.totalLocal.p95, 8) + pad(r.latencyMs.totalLocal.max, 8) + pad(r.rssDeltaMb, 8) + pad(r.cpuMs, 8) + pad(Math.round(r.payloadBytes / 1024), 10) + pad(`${r.maxImagePx.w}x${r.maxImagePx.h}`, 11));
++    }
++  }
++  return out.join('\n');
++}
+diff --git a/benchmarks/screen-token-replay/tokenModel.mjs b/benchmarks/screen-token-replay/tokenModel.mjs
+new file mode 100644
+index 00000000..10a3db64
+--- /dev/null
++++ b/benchmarks/screen-token-replay/tokenModel.mjs
+@@ -0,0 +1,125 @@
++// Image / prompt token model for the screen-token replay benchmark.
++//
++// Pure functions, no I/O. Formulas are the vendors' published rules, fetched
++// 2026-12-03 (URLs in README.md). They are ESTIMATES of billed input tokens, never
++// measurements: no provider was called.
++
++/** chars/4: the same rough estimate the app itself uses (estimateTokens). */
++export const approxTokens = (chars) => Math.ceil(Math.max(0, chars) / 4);
++
++/** Fit inside a (maxW x maxH) box keeping aspect ratio; never enlarge. */
++export function fitInside(w, h, maxEdge) {
++  const s = Math.min(1, maxEdge / Math.max(w, h));
++  return { w: Math.max(1, Math.round(w * s)), h: Math.max(1, Math.round(h * s)) };
++}
++
++/** OpenAI tile rule (gpt-4o / gpt-4.1: base 85, tile 170; gpt-5.1: 70/140). detail high|auto. */
++export function openAiTileTokens(w, h, { base = 85, tile = 170, detail = 'high' } = {}) {
++  if (detail === 'low') return base;
++  let { w: cw, h: ch } = fitInside(w, h, 2048);
++  const short = Math.min(cw, ch);
++  if (short > 768) {
++    const s = 768 / short;
++    cw = Math.floor(cw * s);
++    ch = Math.floor(ch * s);
++  }
++  return base + tile * Math.ceil(cw / 512) * Math.ceil(ch / 512);
++}
++
++/**
++ * OpenAI 32px-patch rule (gpt-5.2+ family): fit maxDim, shrink to the patch budget,
++ * tokens = ceil(patches * multiplier). `auto` == `high` for gpt-5.4 (2048 / 2500),
++ * == `original` for gpt-5.5+ (6000px / 10000 patches).
++ */
++export function openAiPatchTokens(w, h, { maxDim = 2048, patchBudget = 2500, multiplier = 1.2 } = {}) {
++  let { w: cw, h: ch } = fitInside(w, h, maxDim);
++  const patches = (a, b) => Math.ceil(a / 32) * Math.ceil(b / 32);
++  if (patches(cw, ch) > patchBudget) {
++    const shrink = Math.sqrt((32 * 32 * patchBudget) / (cw * ch));
++    const adj = shrink * Math.min(
++      Math.floor((cw * shrink) / 32) / ((cw * shrink) / 32),
++      Math.floor((ch * shrink) / 32) / ((ch * shrink) / 32),
++    );
++    cw = Math.floor(cw * adj);
++    ch = Math.floor(ch * adj);
++  }
++  return Math.ceil(patches(cw, ch) * multiplier);
++}
++
++/**
++ * Anthropic 28px-patch rule: tokens = ceil(w/28) * ceil(h/28), after downscaling to the
++ * largest size within the tier's long-edge and visual-token limits.
++ * standard tier: 1568px / 1568 tokens; high-resolution (Claude 4.7+): 2576px / 4784.
++ * The exact vendor resize rule lives in their vision-coordinates page; this binary
++ * search reproduces the three vendor table rows (asserted in the test).
++ */
++export function anthropicPatchTokens(w, h, { maxLong = 1568, maxTokens = 1568 } = {}) {
++  const tokens = (a, b) => Math.ceil(a / 28) * Math.ceil(b / 28);
++  const ok = (a, b) => Math.max(a, b) <= maxLong && tokens(a, b) <= maxTokens;
++  if (ok(w, h)) return tokens(w, h);
++  let lo = 0, hi = 1;
++  for (let i = 0; i < 40; i++) {
++    const mid = (lo + hi) / 2;
++    if (ok(Math.max(1, Math.floor(w * mid)), Math.max(1, Math.floor(h * mid)))) lo = mid; else hi = mid;
++  }
++  return tokens(Math.max(1, Math.floor(w * lo)), Math.max(1, Math.floor(h * lo)));
++}
++
++/** Legacy Anthropic rule quoted in older docs / the task brief: (w*h)/750, long edge <= 1568. */
++export function anthropicLegacyTokens(w, h) {
++  const { w: cw, h: ch } = fitInside(w, h, 1568);
++  return Math.ceil((cw * ch) / 750);
++}
++
++/**
++ * Gemini rule: 258 tokens when both sides <= 384, else 258 per tile, tile grid from
++ * crop unit = floor(min(w,h)/1.5). The 256..768 clamp on the crop unit comes from older
++ * docs (UNVERIFIED on the current page, which only gives the formula). Gemini 3's
++ * `media_resolution` can set a different per-image budget; its numbers were not on the
++ * fetched pages, so they are NOT modelled (UNVERIFIED).
++ */
++export function geminiTokens(w, h) {
++  if (w <= 384 && h <= 384) return 258;
++  const crop = Math.min(768, Math.max(256, Math.floor(Math.min(w, h) / 1.5)));
++  return 258 * Math.ceil(w / crop) * Math.ceil(h / crop);
++}
++
++/** The provider rules the benchmark reports, keyed by short id. */
++export const PROVIDER_RULES = {
++  openai_gpt54: { label: 'OpenAI gpt-5.4 (auto=high, patch 2048/2500 x1.2)', fn: (w, h) => openAiPatchTokens(w, h) },
++  openai_gpt55: { label: 'OpenAI gpt-5.5+ (auto=original, patch 6000/10000 x1.2)', fn: (w, h) => openAiPatchTokens(w, h, { maxDim: 6000, patchBudget: 10000 }) },
++  openai_tile: { label: 'OpenAI gpt-4o/4.1 tiles (85 + 170/tile, high)', fn: (w, h) => openAiTileTokens(w, h) },
++  openai_low: { label: 'OpenAI tile detail=low (85)', fn: (w, h) => openAiTileTokens(w, h, { detail: 'low' }) },
++  claude_std: { label: 'Anthropic standard tier (28px patches, 1568px/1568tok)', fn: (w, h) => anthropicPatchTokens(w, h) },
++  claude_hires: { label: 'Anthropic hi-res tier, Claude 4.7+ (2576px/4784tok)', fn: (w, h) => anthropicPatchTokens(w, h, { maxLong: 2576, maxTokens: 4784 }) },
++  claude_legacy: { label: 'Anthropic legacy (w*h)/750, long edge<=1568', fn: anthropicLegacyTokens },
++  gemini: { label: 'Gemini (258/tile, crop=min/1.5)', fn: geminiTokens },
++};
++
++/** The three the benchmark headlines: the app's default OpenAI + Claude vision models and Gemini. */
++export const HEADLINE_PROVIDERS = ['openai_gpt54', 'claude_std', 'gemini'];
++
++export const imageTokens = (providerId, w, h) => PROVIDER_RULES[providerId].fn(w, h);
++
++/** Real ImageOptimizer profiles (electron/services/screen/ImageOptimizer.ts:69-74). */
++export const OPTIMIZER_PROFILES = {
++  fast: { edge: 1024, quality: 78 },
++  balanced: { edge: 1280, quality: 85 },
++  technical: { edge: 1536, quality: 88 },
++  best: { edge: 1920, quality: 90 },
++};
++
++/** What the optimizer would output for a source of (w,h): fit inside the profile edge, no enlargement. */
++export const profileDims = (profile, w, h) => fitInside(w, h, OPTIMIZER_PROFILES[profile].edge);
++
++/**
++ * Per-call image-token CEILING of a profile: the worst case over EVERY shape the optimizer can
++ * emit (long edge <= profile edge, any short side). A scan, not a few aspect ratios: Gemini's
++ * tile rule makes a thin wide crop (1280x300) cost MORE than the full 1280x720 frame.
++ */
++export function profileCeiling(providerId, profile) {
++  const e = OPTIMIZER_PROFILES[profile].edge;
++  let max = 0;
++  for (let short = 1; short <= e; short += 4) max = Math.max(max, imageTokens(providerId, e, short));
++  return max;
++}
+diff --git a/electron/services/__tests__/TokenReplayBenchmark.test.mjs b/electron/services/__tests__/TokenReplayBenchmark.test.mjs
+new file mode 100644
+index 00000000..f5ccedaa
+--- /dev/null
++++ b/electron/services/__tests__/TokenReplayBenchmark.test.mjs
+@@ -0,0 +1,173 @@
++// Token-replay benchmark harness: determinism, token-model fidelity, gate behaviour, and the
++// "duplicates in => >= 70% fewer tokens out" budget on the REAL built modules (fake provider).
++//
++// The baseline reduction is RECORDED (t.diagnostic) but never asserted: it is today's
++// behaviour, and this test must not turn into a snapshot of it.
++//
++// Needs `dist-electron` (the repo's test script builds first); the module-backed tests skip
++// themselves when it is absent. Frames are synthetic and written only under /tmp/audit.
++
++import { test, describe, before, after } from 'node:test';
++import assert from 'node:assert/strict';
++import crypto from 'node:crypto';
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++import { mulberry32, generateScenario, SCENARIOS } from '../../../benchmarks/screen-token-replay/fixtures.mjs';
++import * as T from '../../../benchmarks/screen-token-replay/tokenModel.mjs';
++import { GRID_W, GRID_H, DEFAULT_GATE, decideGate, diffGrids, roiRect } from '../../../benchmarks/screen-token-replay/changeGate.mjs';
++import { loadDist, runBenchmark } from '../../../benchmarks/screen-token-replay/replay.mjs';
++
++const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
++const distRoot = path.join(root, 'dist-electron/electron');
++const distBuilt = fs.existsSync(path.join(distRoot, 'services/screen/ScreenUnderstandingService.js'));
++const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
++const SMALL = { width: 640, height: 360 };
++
++describe('harness determinism (seeded PRNG)', () => {
++  test('mulberry32 is a pure function of its seed', () => {
++    const run = (seed) => { const r = mulberry32(seed); return Array.from({ length: 8 }, () => r()); };
++    assert.deepEqual(run(42), run(42));
++    assert.notDeepEqual(run(42), run(43));
++    assert.ok(run(42).every((v) => v >= 0 && v < 1));
++  });
++
++  test('a (scenario, size, frames, seed) tuple yields byte-identical frames and ground truth', async () => {
++    for (const name of ['static_noise', 'mixed']) {
++      const a = await generateScenario(name, { ...SMALL, frames: 12, seed: 7 });
++      const b = await generateScenario(name, { ...SMALL, frames: 12, seed: 7 });
++      assert.deepEqual(a.frames.map((f) => sha(f.png)), b.frames.map((f) => sha(f.png)), `${name}: bytes differ between runs`);
++      assert.deepEqual(a.frames.map((f) => f.real), b.frames.map((f) => f.real));
++    }
++    const c = await generateScenario('static_noise', { ...SMALL, frames: 4, seed: 8 });
++    const d = await generateScenario('static_noise', { ...SMALL, frames: 4, seed: 7 });
++    assert.notEqual(sha(c.frames[1].png), sha(d.frames[1].png), 'a different seed must change the pixels');
++  });
++
++  test('noise frames differ byte-for-byte (so an exact-bytes cache misses) while a static capture repeats', async () => {
++    const noisy = await generateScenario('static_noise', { ...SMALL, frames: 6, seed: 1 });
++    assert.equal(new Set(noisy.frames.map((f) => sha(f.png))).size, 6);
++    const still = await generateScenario('static', { ...SMALL, frames: 6, seed: 1 });
++    assert.equal(new Set(still.frames.map((f) => sha(f.png))).size, 1);
++  });
++
++  test('every scenario labels its first frame real and carries a consistent version', async () => {
++    for (const name of SCENARIOS) {
++      const s = await generateScenario(name, { ...SMALL, frames: 20, seed: 3 });
++      assert.equal(s.frames[0].real, true, name);
++      let v = 0;
++      for (const f of s.frames) { if (f.real) v++; assert.equal(f.version, v, `${name} version`); }
++    }
++  });
++});
++
++describe('token model reproduces the vendors\' published tables', () => {
++  test('Anthropic 28px patches (platform.claude.com vision, 2026-12-03)', () => {
++    const std = (w, h) => T.anthropicPatchTokens(w, h);
++    const hi = (w, h) => T.anthropicPatchTokens(w, h, { maxLong: 2576, maxTokens: 4784 });
++    assert.deepEqual([200, 1000, 1092].map((n) => std(n, n)), [64, 1296, 1521]);
++    assert.deepEqual([std(1920, 1080), std(2000, 1500), std(3840, 2160)], [1560, 1564, 1560]);
++    assert.deepEqual([hi(1920, 1080), hi(2000, 1500), hi(3840, 2160)], [2691, 3888, 4784]);
++  });
++
++  test('OpenAI patch (gpt-6-astra high worked examples) and tile rules (images-vision, 2026-12-03)', () => {
++    const astra = { maxDim: 65535, patchBudget: 2500, multiplier: 1.2 };
++    assert.deepEqual([T.openAiPatchTokens(1024, 1024, astra), T.openAiPatchTokens(2048, 2048, astra), T.openAiPatchTokens(4096, 512, astra)], [1229, 3000, 2458]);
++    assert.equal(T.openAiTileTokens(1024, 1024), 85 + 170 * 4); // short side -> 768, 2x2 tiles
++    assert.equal(T.openAiTileTokens(4000, 3000, { detail: 'low' }), 85);
++  });
++
++  test('Gemini tiles (ai.google.dev image-understanding): doc example 960x540 = 6 tiles', () => {
++    assert.equal(T.geminiTokens(960, 540), 6 * 258);
++    assert.equal(T.geminiTokens(384, 300), 258);
++  });
++
++  test('profile ceilings are real ceilings: no shape the optimizer can emit exceeds them', () => {
++    for (const profile of Object.keys(T.OPTIMIZER_PROFILES)) {
++      for (const id of Object.keys(T.PROVIDER_RULES)) {
++        const ceil = T.profileCeiling(id, profile);
++        for (const [w, h] of [[3840, 2160], [2880, 1800], [2560, 1440], [1920, 1080], [1080, 1920], [3440, 1440]]) {
++          const d = T.profileDims(profile, w, h);
++          assert.ok(T.imageTokens(id, d.w, d.h) <= ceil, `${id}/${profile} ${w}x${h}`);
++        }
++      }
++    }
++  });
++});
++
++describe('change gate (pure)', () => {
++  const flat = (v) => new Uint8Array(GRID_W * GRID_H).fill(v);
++  const sig = (grid, hash = '0000000000000000') => ({ hash, grid });
++  const hamming = (a, b) => (a === b ? 0 : 64);
++  const withCells = (base, n, delta) => { const g = Uint8Array.from(base); for (let i = 0; i < n; i++) g[i] = Math.min(255, g[i] + delta); return g; };
++
++  test('first frame is sent; clock/caret-sized noise is absorbed; a real edit and a dHash flip are sent', () => {
++    const base = flat(120);
++    assert.equal(decideGate(null, sig(base), hamming).send, true);
++    const last = sig(base);
++    assert.equal(decideGate(last, sig(withCells(base, 3, 40)), hamming).send, false, 'a clock tick (3 cells) must not send');
++    assert.equal(decideGate(last, sig(withCells(base, DEFAULT_GATE.minChangedBlocks, 40)), hamming).reason, 'blocks');
++    assert.equal(decideGate(last, sig(withCells(base, 6, 6)), hamming).send, false, 'sub-eps drift must not send');
++    assert.equal(decideGate(last, sig(base, 'ffffffffffffffff'), hamming).reason, 'dhash');
++  });
++
++  test('diffGrids reports the bounding box of the changed cells', () => {
++    const a = flat(10), b = Uint8Array.from(a);
++    b[2 * GRID_W + 5] = 200; b[4 * GRID_W + 9] = 200;
++    assert.deepEqual(diffGrids(a, b, 10), { count: 2, bbox: { x0: 5, y0: 2, x1: 9, y1: 4 } });
++  });
++
++  test('roiRect stays inside the frame, honours the minimum size, and refuses large regions', () => {
++    const r = roiRect({ x0: 10, y0: 10, x1: 14, y1: 11 }, 1920, 1080, DEFAULT_GATE);
++    assert.ok(r.left >= 0 && r.top >= 0 && r.left + r.width <= 1920 && r.top + r.height <= 1080);
++    assert.ok(r.width >= DEFAULT_GATE.roiMinW && r.height >= DEFAULT_GATE.roiMinH);
++    assert.equal(roiRect({ x0: 0, y0: 0, x1: 63, y1: 35 }, 1920, 1080, DEFAULT_GATE), null);
++    assert.equal(roiRect(null, 1920, 1080, DEFAULT_GATE), null);
++  });
++});
++
++describe('replay on the real built modules (fake provider, no network)', { skip: !distBuilt && 'dist-electron not built' }, () => {
++  const workDir = path.join(process.platform === 'win32' ? os.tmpdir() : '/tmp/audit', `token-replay-test-${process.pid}`);
++  let dist;
++  before(async () => {
++    fs.mkdirSync(path.join(workDir, 'userData', 'screenshots'), { recursive: true });
++    dist = await loadDist({ distRoot, userData: path.join(workDir, 'userData') });
++  });
++  after(() => { dist?.restore(); fs.rmSync(workDir, { recursive: true, force: true }); });
++
++  const run = (scenarios) => runBenchmark({
++    dist, workDir, scenarios, size: SMALL, frames: 16, seed: 99,
++    strategies: [{ name: 'baseline', profile: 'balanced' }, { name: 'proposed', profile: 'balanced' }],
++  });
++  // Everything except wall-clock/latency/RSS/CPU: those legitimately vary run to run.
++  const stable = (r) => JSON.stringify(r.rows.map((row) => ['baseline', 'proposed'].map((s) => [row[s].framesSent, row[s].missedReal, row[s].calls, row[s].tokens, row[s].payloadBytes > 0, row[s].gateReasons])));
++
++  test('duplicates in => >= 70% fewer tokens with the proposed gate, for every headline provider', async (t) => {
++    const res = await run(['static', 'static_noise']);
++    for (const row of res.rows) {
++      assert.equal(row.proposed.framesSent, 1, `${row.scenario}: one image for a screen that never changed`);
++      assert.equal(row.proposed.missedReal, 0);
++      for (const id of T.HEADLINE_PROVIDERS) {
++        assert.ok(row.delta.proposed.tokenReductionPct[id] >= 70, `${row.scenario}/${id}: ${row.delta.proposed.tokenReductionPct[id]}%`);
++      }
++      // Recorded, not asserted: today's behaviour answers every capture (and re-reads a noisy screen every time).
++      t.diagnostic(`${row.scenario}: baseline sent ${row.baseline.framesSent}/${row.baseline.framesIn} images, ${row.baseline.calls.answer} answer + ${row.baseline.calls.record} record calls, ${row.baseline.tokens.openai_gpt54.total} openai-est tokens; proposed ${row.proposed.tokens.openai_gpt54.total} (${row.delta.proposed.tokenReductionPct.openai_gpt54}% fewer)`);
++    }
++  });
++
++  test('the gate never drops the first frame of a real change in a periodic-change session', async () => {
++    const res = await run(['periodic_change']);
++    assert.equal(res.rows[0].proposed.missedReal, 0);
++    assert.ok(res.rows[0].proposed.framesSent >= res.rows[0].proposed.realFrames);
++  });
++
++  test('per-call image tokens stay under the profile ceiling and the replay is deterministic', async () => {
++    const a = await run(['mixed']);
++    const b = await run(['mixed']);
++    assert.equal(stable(a), stable(b), 'two runs must agree on frames sent, calls and token counts');
++    for (const id of Object.keys(T.PROVIDER_RULES)) {
++      assert.ok(a.rows[0].proposed.maxImageTokens[id] <= T.profileCeiling(id, 'balanced'), id);
++    }
++  });
++});
+diff --git a/package.json b/package.json
+index bdbe6362..edf36606 100644
+--- a/package.json
++++ b/package.json
+@@ -62,6 +62,7 @@
+     "test:e2e:parity": "node scripts/run-with-env.mjs --set ELECTRON_E2E=1 --default ELECTRON_APP_PORT=5173 -- playwright test tests/e2e/parity-gaps-evidence.spec.ts",
+     "test:e2e:screen-understanding": "npm run build:electron && node natively-api/tests/screen-understanding-live.e2e.mjs",
+     "bench:screen-understanding": "npm run build:electron && node scripts/bench-screen-understanding.mjs",
++    "bench:token-replay": "node scripts/bench-token-replay.mjs",
+     "benchmark:vision": "npm run build:electron && node dist-electron/electron/visionBenchmark/cli.js",
+     "benchmark:vision:live": "npm run build:electron && node scripts/run-live-vision-benchmark.mjs",
+     "test:vision-benchmark": "npm run build:electron && node --test \"electron/visionBenchmark/__tests__/*.test.mjs\"",
+diff --git a/scripts/bench-token-replay.mjs b/scripts/bench-token-replay.mjs
+new file mode 100644
+index 00000000..7e8d6961
+--- /dev/null
++++ b/scripts/bench-token-replay.mjs
+@@ -0,0 +1,94 @@
++#!/usr/bin/env node
++// Deterministic screen -> vision-LLM token replay benchmark.
++//
++//   NATIVELY_CORE_SMOKE=1 node scripts/build-electron.js   # once, builds dist-electron
++//   node scripts/bench-token-replay.mjs [--frames=60] [--size=1920x1080] [--seed=1337]
++//        [--scenarios=static,static_noise,...] [--strategies=baseline,proposed[,batch_dedupe]]
++//        [--profile=balanced|fast|technical|best] [--no-roi] [--prepass] [--min-blocks=8]
++//        [--dhash=6] [--json=<path>] [--print-json] [--assert]
++//
++// What is REAL: the built ImageOptimizer, ScreenUnderstandingService (hash, cache, prompts,
++// fallback chain), preparedJpeg and PerceptualHash code, plus sharp. What is FAKE: the provider
++// (counts tokens with the published formulas; nothing leaves the process). Frames are synthetic,
++// generated in memory, and written only under the work dir (default /tmp/audit/token-replay).
++// See benchmarks/screen-token-replay/README.md.
++
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++import { SCENARIOS } from '../benchmarks/screen-token-replay/fixtures.mjs';
++import { PROVIDER_RULES, HEADLINE_PROVIDERS, profileCeiling, OPTIMIZER_PROFILES } from '../benchmarks/screen-token-replay/tokenModel.mjs';
++import { loadDist, runBenchmark, formatTables, DEFAULT_ASSUMPTIONS } from '../benchmarks/screen-token-replay/replay.mjs';
++
++const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
++const args = Object.fromEntries(process.argv.slice(2).map((a) => {
++  const m = /^--([^=]+)(?:=(.*))?$/.exec(a);
++  return m ? [m[1], m[2] ?? true] : [a, true];
++}));
++if (args.help) {
++  console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 14).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
++  process.exit(0);
++}
++
++const [width, height] = String(args.size || '1920x1080').split('x').map(Number);
++const frames = Number(args.frames || 60);
++const seed = Number(args.seed || 1337);
++const profile = String(args.profile || 'balanced');
++if (!(width > 0 && height > 0 && frames > 0 && OPTIMIZER_PROFILES[profile])) { console.error('bad --size/--frames/--profile'); process.exit(2); }
++const scenarios = String(args.scenarios || SCENARIOS.join(',')).split(',');
++for (const s of scenarios) if (!SCENARIOS.includes(s)) { console.error(`unknown scenario ${s}; known: ${SCENARIOS.join(', ')}`); process.exit(2); }
++const strategyNames = String(args.strategies || 'baseline,proposed').split(',');
++const gate = {
++  ...(args['min-blocks'] ? { minChangedBlocks: Number(args['min-blocks']) } : {}),
++  ...(args.dhash ? { dhashThreshold: Number(args.dhash) } : {}),
++  ...(args['no-roi'] ? { roi: false } : {}),
++};
++const strategies = strategyNames.map((name) => ({ name, profile, gate, prepass: Boolean(args.prepass) }));
++
++const distRoot = path.join(root, 'dist-electron/electron');
++if (!fs.existsSync(path.join(distRoot, 'services/screen/ScreenUnderstandingService.js'))) {
++  console.error('dist-electron is missing. Build first:  NATIVELY_CORE_SMOKE=1 node scripts/build-electron.js');
++  process.exit(2);
++}
++
++// Synthetic frames are screen-like pixels: keep them under /tmp/audit (never the repo or userData).
++const baseDir = process.env.NATIVELY_BENCH_DIR || (process.platform === 'win32' ? path.join(os.tmpdir(), 'natively-token-replay') : '/tmp/audit/token-replay');
++fs.mkdirSync(baseDir, { recursive: true });
++const workDir = fs.mkdtempSync(path.join(baseDir, 'run-'));
++fs.mkdirSync(path.join(workDir, 'userData', 'screenshots'), { recursive: true });
++const cleanup = () => fs.rmSync(workDir, { recursive: true, force: true });
++process.on('exit', cleanup);
++process.on('SIGINT', () => process.exit(130));
++
++const dist = await loadDist({ distRoot, userData: path.join(workDir, 'userData') });
++const started = Date.now();
++const result = await runBenchmark({
++  dist, workDir, scenarios, strategies, size: { width, height }, frames, seed,
++  onProgress: (m) => process.stderr.write(`  ... ${m}\n`),
++});
++dist.restore();
++
++// Budget verdicts. (a) duplicate/static screens, (b) per-call image ceiling, (c) local latency.
++const dupRows = result.rows.filter((r) => r.scenario === 'static' || r.scenario === 'static_noise');
++const prop = (r) => r.proposed;
++const verdicts = result.rows.some((r) => r.proposed) ? {
++  a_dupReductionAtLeast70: dupRows.length === 0 ? null : dupRows.every((r) => HEADLINE_PROVIDERS.every((p) => (r.delta.proposed?.tokenReductionPct[p] ?? 0) >= 70)),
++  b_imageTokenCeilingHeld: result.rows.every((r) => Object.keys(PROVIDER_RULES).every((p) => prop(r).maxImageTokens[p] <= profileCeiling(p, profile))),
++  c_localLatencyUnder1s: result.rows.every((r) => prop(r).latencyMs.totalLocal.p95 < 1000 && prop(r).latencyMs.criticalPath.p95 < 1000),
++  c_note: 'local stages only: decode -> dHash/grid -> crop -> resize/JPEG encode; excludes desktopCapturer and overlay IPC',
++} : null;
++const ceilings = Object.fromEntries(Object.keys(OPTIMIZER_PROFILES).map((pr) => [pr, Object.fromEntries(Object.keys(PROVIDER_RULES).map((p) => [p, profileCeiling(p, pr)]))]));
++const output = { generatedAt: new Date().toISOString(), node: process.version, platform: `${process.platform}-${process.arch}`, elapsedMs: Date.now() - started, ...result, profileCeilings: ceilings, verdicts, defaultAssumptions: DEFAULT_ASSUMPTIONS };
++
++const jsonPath = String(args.json || path.join(baseDir, `results-${width}x${height}-${frames}f-${profile}.json`));
++fs.mkdirSync(path.dirname(jsonPath), { recursive: true });
++fs.writeFileSync(jsonPath, JSON.stringify(output, null, 2));
++if (args['print-json']) console.log(JSON.stringify(output, null, 2));
++else {
++  console.log(formatTables(result));
++  console.log('\nassumptions:', JSON.stringify(result.assumptions));
++  if (verdicts) console.log('verdicts:', JSON.stringify(verdicts));
++  console.log(`elapsed ${(output.elapsedMs / 1000).toFixed(1)}s, json -> ${jsonPath}`);
++}
++if (args.assert && verdicts && !(verdicts.a_dupReductionAtLeast70 !== false && verdicts.b_imageTokenCeilingHeld && verdicts.c_localLatencyUnder1s)) process.exit(1);

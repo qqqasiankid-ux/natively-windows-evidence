@@ -1,0 +1,23 @@
+From 6677986f674ac1ded560e3d96909d4f9bf16e7d4 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:25:26 -0500
+Subject: [PATCH 074/130] Test: MeetingLifecycleSerialization pin accepts
+ endMeeting's options parameter (keepHidden)
+
+---
+ .../__tests__/MeetingLifecycleSerialization2026_08_07.test.mjs  | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/electron/audio/__tests__/MeetingLifecycleSerialization2026_08_07.test.mjs b/electron/audio/__tests__/MeetingLifecycleSerialization2026_08_07.test.mjs
+index 37c28baf..17f29733 100644
+--- a/electron/audio/__tests__/MeetingLifecycleSerialization2026_08_07.test.mjs
++++ b/electron/audio/__tests__/MeetingLifecycleSerialization2026_08_07.test.mjs
+@@ -284,7 +284,7 @@ test('AppState routes both public entry points through the queue', async () => {
+     );
+     assert.match(
+         mainSource,
+-        /public endMeeting\(\): Promise<void> \{\s*return this\._meetingLifecycle\.stop\(/,
++        /public endMeeting\([^)]*\): Promise<void> \{\s*return this\._meetingLifecycle\.stop\(/,
+         'endMeeting must delegate to the lifecycle queue'
+     );
+     // The ordered bodies must still exist as private transitions.

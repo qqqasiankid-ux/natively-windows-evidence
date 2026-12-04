@@ -1,0 +1,177 @@
+From a9ad7b9ec69d71c3f146e540e23667f0d8af14b5 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:15:52 -0500
+Subject: [PATCH 004/130] Codex OAuth: time out token requests, bounded retry
+ on transient refresh failures
+
+---
+ electron/services/CodexOAuthService.ts        | 43 +++++++---
+ ...dexOAuthTimeoutAndRetry2026_12_03.test.mjs | 84 +++++++++++++++++++
+ 2 files changed, 116 insertions(+), 11 deletions(-)
+ create mode 100644 electron/services/__tests__/CodexOAuthTimeoutAndRetry2026_12_03.test.mjs
+
+diff --git a/electron/services/CodexOAuthService.ts b/electron/services/CodexOAuthService.ts
+index d22187e6..6cb011cf 100644
+--- a/electron/services/CodexOAuthService.ts
++++ b/electron/services/CodexOAuthService.ts
+@@ -55,6 +55,7 @@ import * as crypto from 'crypto';
+ import * as os from 'os';
+ import { app, shell } from 'electron';
+ import { describeOAuthError, renderOAuthCallbackPage } from './oauth/callbackPage';
++import { isTransientError, parseRetryAfterMs, retryWithBackoff, RetryableHttpError } from '../utils/retry';
+ 
+ // We import CredentialsManager lazily inside getters/setters so a missing
+ // or uninitialised instance doesn't crash the module (test harness can
+@@ -72,6 +73,10 @@ export const CODEX_OAUTH_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
+ export const CODEX_OAUTH_AUTHORIZE_URL = 'https://auth.openai.com/oauth/authorize';
+ export const CODEX_OAUTH_TOKEN_URL = 'https://auth.openai.com/oauth/token';
+ 
++// Per-request ceiling for the token endpoint. Without it a hung socket pins the
++// single-flight refresh forever and every Codex request queues behind it.
++const CODEX_OAUTH_TOKEN_TIMEOUT_MS = 10_000;
++
+ // `openid profile email` gives us a profile + email for the Settings UI;
+ // `offline_access` is required to receive a refresh_token from the
+ // authorization-code grant.
+@@ -522,17 +527,31 @@ export class CodexOAuthService extends EventEmitter {
+       }
+       let response: Response;
+       try {
+-        response = await fetch(CODEX_OAUTH_TOKEN_URL, {
+-          method: 'POST',
+-          headers: {
+-            'Content-Type': 'application/json',
+-            Accept: 'application/json',
+-          },
+-          body: JSON.stringify({
+-            client_id: CODEX_OAUTH_CLIENT_ID,
+-            grant_type: 'refresh_token',
+-            refresh_token: tokens.refreshToken,
+-          }),
++        // Refresh is idempotent until it succeeds, so a network blip / 429 / 5xx
++        // is retried (bounded, jittered). A timeout is not: a hung endpoint hangs again.
++        response = await retryWithBackoff(async () => {
++          const res = await fetch(CODEX_OAUTH_TOKEN_URL, {
++            method: 'POST',
++            headers: {
++              'Content-Type': 'application/json',
++              Accept: 'application/json',
++            },
++            body: JSON.stringify({
++              client_id: CODEX_OAUTH_CLIENT_ID,
++              grant_type: 'refresh_token',
++              refresh_token: tokens.refreshToken,
++            }),
++            signal: AbortSignal.timeout(CODEX_OAUTH_TOKEN_TIMEOUT_MS),
++          });
++          if (res.status === 429 || res.status >= 500) {
++            res.body?.cancel().catch(() => { /* socket back to the pool */ });
++            throw new RetryableHttpError(res.status, parseRetryAfterMs(res.headers.get('retry-after')));
++          }
++          return res;
++        }, {
++          maxAttempts: 3,
++          maxMs: 4_000,
++          shouldRetry: (e) => isTransientError(e) && (e as Error)?.name !== 'TimeoutError',
+         });
+       } catch (e: any) {
+         console.error('[CodexOAuthService] Refresh network error:', e?.message || e);
+@@ -712,6 +731,8 @@ export class CodexOAuthService extends EventEmitter {
+           redirect_uri: redirectUri,
+           code_verifier: codeVerifier,
+         }).toString(),
++        // Timeout only, no retry: the authorization code is single-use.
++        signal: AbortSignal.timeout(CODEX_OAUTH_TOKEN_TIMEOUT_MS),
+       });
+     } catch (e: any) {
+       throw new Error(`Codex token exchange network error: ${e?.message || e}`);
+diff --git a/electron/services/__tests__/CodexOAuthTimeoutAndRetry2026_12_03.test.mjs b/electron/services/__tests__/CodexOAuthTimeoutAndRetry2026_12_03.test.mjs
+new file mode 100644
+index 00000000..eb547409
+--- /dev/null
++++ b/electron/services/__tests__/CodexOAuthTimeoutAndRetry2026_12_03.test.mjs
+@@ -0,0 +1,84 @@
++// CodexOAuthService token endpoint: a hung or flapping auth.openai.com must not
++// wedge the single-flight refresh forever (every Codex request awaits it), and a
++// transient network/5xx blip must retry a bounded number of times.
++//
++// Run with: NATIVELY_CORE_SMOKE=1 node scripts/build-electron.js && node --test electron/services/__tests__/CodexOAuthTimeoutAndRetry2026_12_03.test.mjs
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import path from 'node:path';
++import { createRequire } from 'node:module';
++import { fileURLToPath } from 'node:url';
++
++const __dirname = path.dirname(fileURLToPath(import.meta.url));
++const require = createRequire(import.meta.url);
++const { CodexOAuthService } = require(path.resolve(__dirname, '../../../dist-electron/electron/services/CodexOAuthService.js'));
++
++const ok = () => new Response(JSON.stringify({ access_token: 'a2', refresh_token: 'r2', expires_in: 3600 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
++const econnrefused = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) });
++
++/** Run `body` with fetch stubbed and AbortSignal.timeout shrunk to 40 ms. */
++async function withNetwork(fetchStub, body) {
++  const realFetch = globalThis.fetch;
++  const realTimeout = AbortSignal.timeout;
++  globalThis.fetch = fetchStub;
++  AbortSignal.timeout = (ms) => realTimeout.call(AbortSignal, Math.min(ms, 40));
++  try { return await body(); } finally { globalThis.fetch = realFetch; AbortSignal.timeout = realTimeout; }
++}
++const fresh = () => {
++  const svc = CodexOAuthService.getInstance();
++  svc.__resetForTest();
++  svc.__setCachedTokensForTest({ accessToken: 'a1', refreshToken: 'r1', expiresAt: 0 });
++  svc.saveToStorage = () => {}; svc.clearStorage = () => {}; // no CredentialsManager in a bare-node test
++  return svc;
++};
++const within = (ms, p) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`still pending after ${ms}ms (no timeout/abort)`)), ms))]);
++
++test('hung token endpoint: refresh gives up (null) and does not wedge the single-flight', async () => {
++  const svc = fresh();
++  let calls = 0;
++  const hang = (_url, init) => { calls++; return new Promise((_res, rej) => init?.signal?.addEventListener('abort', () => rej(init.signal.reason))); };
++  await withNetwork(hang, async () => {
++    assert.equal(await within(3000, svc.refreshTokens()), null);
++    assert.equal(calls, 1, 'a timeout is not retried: a hung endpoint will hang again');
++    assert.equal(svc.refreshInFlight, null, 'next refresh starts a fresh request');
++  });
++});
++
++test('ECONNREFUSED then 200: one bounded retry recovers the session', async () => {
++  const svc = fresh();
++  const seq = [econnrefused, ok];
++  let calls = 0;
++  await withNetwork(async () => { const r = seq[calls++](); if (r instanceof Error) throw r; return r; }, async () => {
++    const tokens = await within(4000, svc.refreshTokens());
++    assert.equal(tokens?.accessToken, 'a2');
++    assert.equal(calls, 2);
++  });
++});
++
++test('503 forever: exactly 3 attempts then null; never an open-ended loop', async () => {
++  const svc = fresh();
++  let calls = 0;
++  await withNetwork(async () => { calls++; return new Response('{}', { status: 503 }); }, async () => {
++    assert.equal(await within(5000, svc.refreshTokens()), null);
++    assert.equal(calls, 3);
++  });
++});
++
++test('401 invalid_grant stays permanent: no retry', async () => {
++  const svc = fresh();
++  let calls = 0;
++  await withNetwork(async () => { calls++; return new Response('{"error":"invalid_grant"}', { status: 400 }); }, async () => {
++    assert.equal(await within(2000, svc.refreshTokens()), null);
++    assert.equal(calls, 1);
++  });
++});
++
++test('code exchange against a hung endpoint rejects instead of hanging the login', async () => {
++  const svc = fresh();
++  let signalSeen = false;
++  const hang = (_url, init) => { signalSeen = !!init?.signal; return new Promise((_res, rej) => init?.signal?.addEventListener('abort', () => rej(init.signal.reason))); };
++  await withNetwork(hang, async () => {
++    await assert.rejects(within(3000, svc.exchangeCode('c', 'http://127.0.0.1:1455/auth/callback', 'v')), /network error/);
++    assert.ok(signalSeen);
++  });
++});

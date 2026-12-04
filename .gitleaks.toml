@@ -1,0 +1,13 @@
+# gitleaks config (secret scan). `gitleaks dir .` / `gitleaks git` pick this file up from the repo root.
+title = "natively secret scan"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic key-shaped strings used as fixtures by the redaction, validation and credential tests. Everything outside test directories is still scanned."
+paths = [
+  '''(^|/)__tests__/''',
+  '''(^|/)tests/fixtures/''',
+  '''(^|/)test-fixtures/''',
+]

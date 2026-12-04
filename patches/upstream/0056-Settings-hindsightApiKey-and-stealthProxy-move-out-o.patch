@@ -1,0 +1,401 @@
+From 101ae26ba861dda5cd2d7f8fdb34ec933b302f7f Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 14:43:33 -0500
+Subject: [PATCH 056/130] Settings: hindsightApiKey and stealthProxy move out
+ of settings.json into a safeStorage file (Keychain/DPAPI), session-only when
+ unavailable, one-time scrubbing migration
+
+---
+ electron/services/SettingsManager.ts          |  82 +++++-
+ .../SettingsSecretsAtRest2026_12_03.test.mjs  | 251 ++++++++++++++++++
+ 2 files changed, 331 insertions(+), 2 deletions(-)
+ create mode 100644 electron/services/__tests__/SettingsSecretsAtRest2026_12_03.test.mjs
+
+diff --git a/electron/services/SettingsManager.ts b/electron/services/SettingsManager.ts
+index 8ebe8ac4..b448d87e 100644
+--- a/electron/services/SettingsManager.ts
++++ b/electron/services/SettingsManager.ts
+@@ -1,6 +1,14 @@
+-import { app } from 'electron';
++import { app, safeStorage } from 'electron';
+ import fs from 'fs';
+ import path from 'path';
++import { saveSecretJson, loadSecretJson, removeSecretFile } from './calendar/providers/secureFile';
++
++// Secrets never go in settings.json (plain JSON). They live in a safeStorage file
++// (Keychain on macOS, DPAPI on Windows), the way Calendar and connector tokens do,
++// and are session-only when safeStorage is unavailable or throws.
++const SECRET_KEYS = ['hindsightApiKey', 'stealthProxy'] as const;
++type SecretKey = typeof SECRET_KEYS[number];
++const SECRETS_FILE = 'settings-secrets.enc';
+ 
+ export interface AppSettings {
+     /** The Pro mode a Pro pack's provider rule switched off (2026-11-16): put
+@@ -442,6 +450,10 @@ export class SettingsManager {
+     private settingsPath: string;
+     /** settings.json did not exist when this launch loaded it. */
+     private freshInstall = false;
++    /** A secret changed (or plaintext awaits migration) and the secure store has not taken it. */
++    private secretsDirty = false;
++    /** Plaintext secrets read from settings.json that are still on disk until stored securely. */
++    private legacyPlain: Partial<Record<SecretKey, string>> = {};
+ 
+     private constructor() {
+         if (!app.isReady()) {
+@@ -493,12 +505,14 @@ export class SettingsManager {
+         const hadPreviousValue = Object.prototype.hasOwnProperty.call(this.settings, key);
+         const previousValue = this.settings[key];
+         this.settings[key] = value;
++        if ((SECRET_KEYS as readonly string[]).includes(key)) this.secretsDirty = true;
+         if (this.saveSettings()) return true;
+ 
+         // A write can fail even when the store loaded successfully (for example,
+         // a locked Windows profile, antivirus holding the destination, or a full
+         // disk). Keep the live process aligned with the last durable value so IPC
+         // callers never broadcast a change that will disappear on restart.
++        if ((SECRET_KEYS as readonly string[]).includes(key)) this.secretsDirty = true; // the secure copy may hold the reverted value
+         if (hadPreviousValue) {
+             this.settings[key] = previousValue;
+         } else {
+@@ -699,9 +713,62 @@ export class SettingsManager {
+             this.settings = {};
+             this.settingsUnreadable = true;
+         }
++        this.migrateSecrets();
+         this.turnAmbientChatOffOnce();
+     }
+ 
++    private secretStore() {
++        const ss = safeStorage as Partial<typeof safeStorage> | undefined; // absent in stubbed test hosts
++        return {
++            userDataDir: path.dirname(this.settingsPath),
++            safeStorage: {
++                isEncryptionAvailable: () => { try { return ss?.isEncryptionAvailable?.() === true; } catch { return false; } },
++                encryptString: (plain: string) => ss!.encryptString!(plain),
++                decryptString: (enc: Buffer) => ss!.decryptString!(enc),
++            },
++        };
++    }
++
++    /** Stores the secrets securely. False = kept for this session only (nothing written). */
++    private persistSecrets(): boolean {
++        const blob: Partial<Record<SecretKey, string>> = {};
++        for (const k of SECRET_KEYS) {
++            const v = this.settings[k];
++            if (typeof v === 'string' && v) blob[k] = v;
++        }
++        try {
++            if (!Object.keys(blob).length) { removeSecretFile(this.secretStore(), SECRETS_FILE); return true; }
++            return saveSecretJson(this.secretStore(), SECRETS_FILE, blob);
++        } catch {
++            // Never log the error object's text beyond this line: it is a keystore failure, not a value.
++            console.warn('[SettingsManager] Secure storage failed; secrets kept for this session only');
++            return false;
++        }
++    }
++
++    // One-time: plaintext secrets written by older builds are stored securely and
++    // scrubbed from settings.json, but only after the secure copy is on disk, so a
++    // locked keychain never costs the user their only copy.
++    // shortcut: an unreadable secrets file is replaced by the next save (as
++    // connectionsStore does), and a value cleared while the keystore is down comes
++    // back next launch; upgrade if a keychain outage must not lose the other secret.
++    private migrateSecrets(): void {
++        const bag = this.settings as unknown as Record<string, unknown>;
++        const stored = loadSecretJson<Partial<Record<SecretKey, string>>>(this.secretStore(), SECRETS_FILE) ?? {};
++        for (const k of SECRET_KEYS) {
++            const plain = bag[k];
++            if (typeof plain === 'string' && plain) {
++                this.legacyPlain[k] = plain; // newer than the store, or equal to it after an interrupted migration
++                this.secretsDirty = true;
++            } else if (typeof stored[k] === 'string' && stored[k]) {
++                bag[k] = stored[k];
++            } else {
++                delete bag[k];
++            }
++        }
++        if (this.secretsDirty) this.saveSettings();
++    }
++
+     // Ambient AI Chat skips capture and STT for every meeting, and builds before
+     // the overlay's "Ambient" chip showed nothing about it, so users who had
+     // switched it on read it as broken transcription (#679, #696). Turn it off
+@@ -807,9 +874,20 @@ export class SettingsManager {
+             // brick the store permanently. Only the FILE is synced: fsync on a
+             // directory handle is not supported on Windows, so syncing the parent
+             // would break the win32 path for a guarantee we do not need here.
++            if (this.secretsDirty && this.persistSecrets()) {
++                this.secretsDirty = false;
++                this.legacyPlain = {};
++            }
++            const out: Record<string, unknown> = { ...this.settings };
++            for (const k of SECRET_KEYS) {
++                // Not securely stored => session-only, never written; except plaintext
++                // an older build left that is still unchanged (kept rather than lost).
++                const stillLegacy = this.secretsDirty && this.legacyPlain[k] !== undefined && this.legacyPlain[k] === out[k];
++                if (!stillLegacy) delete out[k];
++            }
+             const fd = fs.openSync(tmpPath, 'w');
+             try {
+-                fs.writeFileSync(fd, JSON.stringify(this.settings, null, 2));
++                fs.writeFileSync(fd, JSON.stringify(out, null, 2));
+                 fs.fsyncSync(fd);
+             } finally {
+                 fs.closeSync(fd);
+diff --git a/electron/services/__tests__/SettingsSecretsAtRest2026_12_03.test.mjs b/electron/services/__tests__/SettingsSecretsAtRest2026_12_03.test.mjs
+new file mode 100644
+index 00000000..09c3648e
+--- /dev/null
++++ b/electron/services/__tests__/SettingsSecretsAtRest2026_12_03.test.mjs
+@@ -0,0 +1,251 @@
++// SECURITY: settings.json is plain JSON that backup tools, support bundles and
++// anyone with file access can read. `hindsightApiKey` and `stealthProxy` (a URL
++// that may embed user:pass) used to live in it verbatim.
++//
++// They now live in settings-secrets.enc, encrypted with Electron safeStorage
++// (macOS Keychain / Windows DPAPI) like Calendar and connector tokens, and fail
++// CLOSED to session-only when safeStorage is unavailable or throws: nothing is
++// written. Old plaintext is migrated once and scrubbed from settings.json, but
++// only after the secure copy is on disk, so a locked keychain never costs the
++// user their only copy.
++//
++// safeStorage is faked (available / unavailable / throwing). Real Keychain and
++// DPAPI behaviour needs a physical macOS / Windows run.
++import { test, describe } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import Module, { createRequire } from 'node:module';
++import { fileURLToPath } from 'node:url';
++
++const require_ = createRequire(import.meta.url);
++const __dirname = path.dirname(fileURLToPath(import.meta.url));
++const dist = path.resolve(__dirname, '../../../dist-electron/electron/services/SettingsManager.js');
++
++const KEY = 'hs-KEY-9f3a1c7e';
++const PROXY = 'http://proxyuser:Pr0xy-PW-4d2b@proxy.corp.example:8080';
++const SECRETS_FILE = 'settings-secrets.enc';
++
++/** Reversible stand-in for the OS keystore: ciphertext never contains the plaintext bytes. */
++function fakeSafeStorage(mode = 'available') {
++  const ss = {
++    mode,
++    isEncryptionAvailable() {
++      if (ss.mode === 'throwing-available') throw new Error('keychain locked');
++      return ss.mode !== 'unavailable';
++    },
++    encryptString(plain) {
++      if (ss.mode === 'throwing') throw new Error('DPAPI: The data is invalid');
++      return Buffer.from(Buffer.from(plain, 'utf8').map((b) => b ^ 0x5a));
++    },
++    decryptString(buf) {
++      if (ss.mode === 'throwing') throw new Error('DPAPI: The data is invalid');
++      return Buffer.from(Buffer.from(buf).map((b) => b ^ 0x5a)).toString('utf8');
++    },
++  };
++  return ss;
++}
++
++function loadManager(dir, safeStorage) {
++  const origLoad = Module._load;
++  Module._load = function patched(request) {
++    if (request === 'electron') {
++      const app = { getPath: () => dir, isPackaged: false, getAppPath: () => dir, isReady: () => true, on: () => {} };
++      return safeStorage ? { app, safeStorage } : { app };
++    }
++    if (request.endsWith('.node') || request.includes('native-module')) return {};
++    return origLoad.apply(this, arguments);
++  };
++  try {
++    delete globalThis.__nativelySettingsManagerV1__;
++    delete require_.cache[require_.resolve(dist)];
++    return require_(dist).SettingsManager.getInstance();
++  } finally { Module._load = origLoad; }
++}
++
++const newDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'settings-secrets-'));
++const settingsPath = (d) => path.join(d, 'settings.json');
++const readJson = (d) => JSON.parse(fs.readFileSync(settingsPath(d), 'utf8'));
++const allBytes = (d) => fs.readdirSync(d)
++  .map((f) => fs.readFileSync(path.join(d, f)).toString('latin1')).join('\n');
++
++/** Every console line produced while fn runs. */
++function captureConsole(fn) {
++  const lines = [];
++  const orig = {};
++  for (const m of ['log', 'info', 'warn', 'error', 'debug']) {
++    orig[m] = console[m];
++    console[m] = (...a) => lines.push(a.map((x) => (x instanceof Error ? `${x.message}\n${x.stack}` : typeof x === 'string' ? x : JSON.stringify(x))).join(' '));
++  }
++  try { fn(); } finally { Object.assign(console, orig); }
++  return lines.join('\n');
++}
++
++describe('fresh set with a working keystore', () => {
++  test('secrets are returned, encrypted on disk, and absent from every plaintext byte', () => {
++    const dir = newDir();
++    const sm = loadManager(dir, fakeSafeStorage());
++    assert.equal(sm.set('hindsightApiKey', KEY), true);
++    assert.equal(sm.set('stealthProxy', PROXY), true);
++    assert.equal(sm.set('isUndetectable', true), true);
++
++    assert.equal(sm.get('hindsightApiKey'), KEY);
++    assert.equal(sm.get('stealthProxy'), PROXY);
++    const json = readJson(dir);
++    assert.equal('hindsightApiKey' in json, false);
++    assert.equal('stealthProxy' in json, false);
++    assert.equal(json.isUndetectable, true, 'ordinary settings still persist');
++    assert.ok(fs.existsSync(path.join(dir, SECRETS_FILE)));
++    const bytes = allBytes(dir);
++    assert.ok(!bytes.includes(KEY) && !bytes.includes('Pr0xy-PW-4d2b'), 'no file under userData may hold a secret in the clear');
++  });
++
++  test('a restart reads them back from the secure store', () => {
++    const dir = newDir();
++    const ss = fakeSafeStorage();
++    loadManager(dir, ss).set('hindsightApiKey', KEY);
++    loadManager(dir, ss).set('stealthProxy', PROXY);
++    const again = loadManager(dir, ss);
++    assert.equal(again.get('hindsightApiKey'), KEY);
++    assert.equal(again.get('stealthProxy'), PROXY);
++  });
++
++  test('clearing a secret removes it, and the last one removes the file', () => {
++    const dir = newDir();
++    const ss = fakeSafeStorage();
++    const sm = loadManager(dir, ss);
++    sm.set('hindsightApiKey', KEY);
++    sm.set('stealthProxy', PROXY);
++    sm.set('stealthProxy', '');
++    const mid = loadManager(dir, ss);
++    assert.equal(mid.get('hindsightApiKey'), KEY);
++    assert.ok(!mid.get('stealthProxy'));
++    mid.set('hindsightApiKey', undefined);
++    assert.equal(fs.existsSync(path.join(dir, SECRETS_FILE)), false);
++    assert.ok(!loadManager(dir, ss).get('hindsightApiKey'));
++  });
++});
++
++describe('one-time migration of plaintext written by older builds', () => {
++  const seed = (dir) => fs.writeFileSync(settingsPath(dir), JSON.stringify({
++    isUndetectable: true, interfaceTheme: 'dark', hindsightApiKey: KEY, stealthProxy: PROXY,
++  }, null, 2));
++
++  test('moves both values into the secure store and scrubs settings.json', () => {
++    const dir = newDir();
++    seed(dir);
++    const ss = fakeSafeStorage();
++    const sm = loadManager(dir, ss);
++    assert.equal(sm.get('hindsightApiKey'), KEY);
++    assert.equal(sm.get('stealthProxy'), PROXY);
++
++    const json = readJson(dir);
++    assert.equal('hindsightApiKey' in json, false);
++    assert.equal('stealthProxy' in json, false);
++    assert.equal(json.interfaceTheme, 'dark');
++    assert.equal(json.isUndetectable, true);
++    const bytes = allBytes(dir);
++    assert.ok(!bytes.includes(KEY) && !bytes.includes('Pr0xy-PW-4d2b'));
++    assert.ok(!fs.readdirSync(dir).some((f) => f.endsWith('.tmp')), 'no temp file left behind');
++
++    const next = loadManager(dir, ss);
++    assert.equal(next.get('hindsightApiKey'), KEY);
++    assert.equal(next.get('stealthProxy'), PROXY);
++  });
++
++  test('keystore unavailable: the only copy is NOT destroyed, and nothing secure is written', () => {
++    const dir = newDir();
++    seed(dir);
++    const ss = fakeSafeStorage('unavailable');
++    const sm = loadManager(dir, ss);
++    assert.equal(sm.get('hindsightApiKey'), KEY);
++    assert.equal(sm.get('stealthProxy'), PROXY);
++    assert.equal(fs.existsSync(path.join(dir, SECRETS_FILE)), false);
++    // An unrelated save while the keystore is down must not drop the legacy values.
++    sm.set('interfaceTheme', 'light');
++    assert.equal(readJson(dir).hindsightApiKey, KEY);
++    assert.equal(readJson(dir).stealthProxy, PROXY);
++
++    // Next launch with a working keystore finishes the job.
++    ss.mode = 'available';
++    const later = loadManager(dir, ss);
++    assert.equal(later.get('hindsightApiKey'), KEY);
++    assert.equal('hindsightApiKey' in readJson(dir), false);
++    assert.equal('stealthProxy' in readJson(dir), false);
++    assert.equal(readJson(dir).interfaceTheme, 'light');
++  });
++
++  test('keystore throwing: same as unavailable', () => {
++    const dir = newDir();
++    seed(dir);
++    const sm = loadManager(dir, fakeSafeStorage('throwing'));
++    assert.equal(sm.get('stealthProxy'), PROXY);
++    assert.equal(readJson(dir).stealthProxy, PROXY);
++    assert.equal(fs.existsSync(path.join(dir, SECRETS_FILE)), false);
++    assert.ok(!fs.readdirSync(dir).some((f) => f.endsWith('.tmp')));
++  });
++
++  test('replacing a secret while the keystore is down scrubs the stale plaintext', () => {
++    const dir = newDir();
++    seed(dir);
++    const sm = loadManager(dir, fakeSafeStorage('unavailable'));
++    assert.equal(sm.set('hindsightApiKey', 'hs-NEW-77aa'), true);
++    assert.equal(sm.get('hindsightApiKey'), 'hs-NEW-77aa');
++    const bytes = allBytes(dir);
++    assert.ok(!bytes.includes(KEY) && !bytes.includes('hs-NEW-77aa'));
++  });
++});
++
++describe('fail closed: session-only when the keystore cannot be used', () => {
++  for (const mode of ['unavailable', 'throwing', 'throwing-available']) {
++    test(`${mode}: value works this session, nothing is written, gone after restart`, () => {
++      const dir = newDir();
++      const ss = fakeSafeStorage(mode);
++      const sm = loadManager(dir, ss);
++      assert.equal(sm.set('hindsightApiKey', KEY), true, 'session-only is not a store failure');
++      assert.equal(sm.set('stealthProxy', PROXY), true);
++      assert.equal(sm.set('interfaceTheme', 'dark'), true);
++      assert.equal(sm.get('hindsightApiKey'), KEY);
++      assert.equal(sm.get('stealthProxy'), PROXY);
++
++      assert.equal(fs.existsSync(path.join(dir, SECRETS_FILE)), false);
++      assert.deepEqual(fs.readdirSync(dir).sort(), ['settings.json'], 'no secrets file, no temp file');
++      assert.equal(readJson(dir).interfaceTheme, 'dark');
++      const bytes = allBytes(dir);
++      assert.ok(!bytes.includes(KEY) && !bytes.includes('Pr0xy-PW-4d2b'));
++
++      const restarted = loadManager(dir, ss);
++      assert.ok(!restarted.get('hindsightApiKey'));
++      assert.ok(!restarted.get('stealthProxy'));
++    });
++  }
++
++  test('an electron without safeStorage at all behaves as unavailable', () => {
++    const dir = newDir();
++    const sm = loadManager(dir, undefined);
++    assert.equal(sm.set('stealthProxy', PROXY), true);
++    assert.equal(sm.get('stealthProxy'), PROXY);
++    assert.ok(!allBytes(dir).includes('Pr0xy-PW-4d2b'));
++  });
++});
++
++describe('redaction: a secret is never logged', () => {
++  for (const mode of ['available', 'unavailable', 'throwing']) {
++    test(`${mode}: set, migrate and reload write no secret to the console`, () => {
++      const dir = newDir();
++      fs.writeFileSync(settingsPath(dir), JSON.stringify({ hindsightApiKey: KEY, stealthProxy: PROXY }));
++      const ss = fakeSafeStorage(mode);
++      const out = captureConsole(() => {
++        const sm = loadManager(dir, ss);
++        sm.set('hindsightApiKey', KEY + '-2');
++        sm.set('stealthProxy', PROXY + '/x');
++        loadManager(dir, ss);
++      });
++      assert.ok(out.length > 0, 'capture sanity: the manager does log');
++      for (const secret of [KEY, 'Pr0xy-PW-4d2b', 'proxyuser']) {
++        assert.ok(!out.includes(secret), `console output leaked ${secret}`);
++      }
++    });
++  }
++});

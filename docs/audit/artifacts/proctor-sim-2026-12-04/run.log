@@ -1,0 +1,35 @@
+[proctor-sim] output docs/audit/artifacts/proctor-sim-2026-12-04
+[proctor-sim] app pid=91100 display=1512x982pt
+[proctor-sim] run 1/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 2/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 3/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 4/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 5/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 6/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 7/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 8/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 9/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 10/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 11/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 12/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 13/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 14/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 15/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 16/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 17/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 18/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 19/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 20/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 21/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 22/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 23/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 24/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 25/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 26/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 27/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 28/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 29/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] run 30/30: screencapture=0.0% sck=0.0% sckStream=0.0% ffmpeg=99.9% desktopCapturer=0.0% getDisplayMedia=0.0%
+[proctor-sim] summary: hiddenFromCapture=FAIL scan=FAIL
+[proctor-sim] artifacts: docs/audit/artifacts/proctor-sim-2026-12-04
+[proctor-sim] app exited code=0

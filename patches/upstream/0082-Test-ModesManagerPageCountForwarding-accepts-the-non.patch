@@ -1,0 +1,24 @@
+From 03e78c9e44e5ceaebdb27bcb3dbaa9a44cc4135f Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:26:49 -0500
+Subject: [PATCH 082/130] Test: ModesManagerPageCountForwarding accepts the
+ non-null assertion on this.db!.pragma in the migration (now run inside
+ migrationTransaction)
+
+---
+ .../services/__tests__/ModesManagerPageCountForwarding.test.mjs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/electron/services/__tests__/ModesManagerPageCountForwarding.test.mjs b/electron/services/__tests__/ModesManagerPageCountForwarding.test.mjs
+index 1e0d7384..4860f22d 100644
+--- a/electron/services/__tests__/ModesManagerPageCountForwarding.test.mjs
++++ b/electron/services/__tests__/ModesManagerPageCountForwarding.test.mjs
+@@ -120,7 +120,7 @@ test('DatabaseManager migration v21 → v22 backfills NULL page_count + extracte
+ 
+   assert.match(
+     src,
+-    /this\.db\.pragma\('user_version = 22'\)/,
++    /this\.db!?\.pragma\('user_version = 22'\)/,
+     'v22 migration must advance the schema version to 22 on success',
+   );
+ 

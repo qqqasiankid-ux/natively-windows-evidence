@@ -1,0 +1,235 @@
+From f09b6ddee72bddb0bc8280bd622bd1d20c9e9961 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 01:27:12 -0500
+Subject: [PATCH 104/130] Verify packaged identity (stealth name, Vexl
+ display/bundle id) in both release workflows
+
+---
+ .github/workflows/release-macos.yml         | 10 +++
+ .github/workflows/release-windows.yml       |  4 +
+ docs/audit/2026-12-03-gates-round1.md       | 10 +++
+ scripts/__tests__/packagedIdentity.test.mjs | 35 +++++++++
+ scripts/__tests__/packaging-config.test.mjs |  2 +
+ scripts/verify-packaged-identity.mjs        | 84 +++++++++++++++++++++
+ tests/capture/capture-exclusion.check.mjs   |  5 +-
+ 7 files changed, 149 insertions(+), 1 deletion(-)
+ create mode 100644 scripts/__tests__/packagedIdentity.test.mjs
+ create mode 100644 scripts/verify-packaged-identity.mjs
+
+diff --git a/.github/workflows/release-macos.yml b/.github/workflows/release-macos.yml
+index 60ce65a7..e5b30586 100644
+--- a/.github/workflows/release-macos.yml
++++ b/.github/workflows/release-macos.yml
+@@ -187,6 +187,16 @@ jobs:
+           node scripts/ensure-node-llama-cpp-mac-deps.js
+           ./node_modules/.bin/electron-builder --mac --config electron-builder.signed.cjs --publish never
+ 
++      - name: Verify packaged identity (stealth on disk, Vexl in the UI)
++        run: |
++          set -euo pipefail
++          shopt -s nullglob
++          APPS=(release/*/corespeechd.app)
++          if [ ${#APPS[@]} -eq 0 ]; then echo "No packaged app found"; exit 1; fi
++          for APP in "${APPS[@]}"; do
++            node scripts/verify-packaged-identity.mjs --app "$APP"
++          done
++
+       - name: Verify signature + notarization (both arches + DMGs)
+         run: |
+           set -euo pipefail
+diff --git a/.github/workflows/release-windows.yml b/.github/workflows/release-windows.yml
+index a970d985..59f68c33 100644
+--- a/.github/workflows/release-windows.yml
++++ b/.github/workflows/release-windows.yml
+@@ -90,6 +90,10 @@ jobs:
+           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+         run: npx electron-builder --win nsis portable --x64 --publish never
+ 
++      - name: Verify packaged identity (stealth on disk, Vexl shortcut)
++        shell: bash
++        run: node scripts/verify-packaged-identity.mjs --exe release/*.exe
++
+       - name: List artifacts
+         shell: bash
+         run: ls -la release/ && find release -maxdepth 1 -name '*.exe' -o -name '*.yml' -o -name '*.blockmap'
+diff --git a/docs/audit/2026-12-03-gates-round1.md b/docs/audit/2026-12-03-gates-round1.md
+index 61bfa9c6..9f1de33f 100644
+--- a/docs/audit/2026-12-03-gates-round1.md
++++ b/docs/audit/2026-12-03-gates-round1.md
+@@ -59,6 +59,16 @@ step with the source and the i18n scan now understands brand-bearing strings.
+ - Still not proven: a live packet capture of a *packaged* build (the dev boot
+   above covers the same main-process call sites).
+ 
++## Packaging identity
++
++A real `electron-builder --mac --dir` run (icon overridden because this machine
++lacks Xcode 26's `actool`) produced an app with **CFBundleIdentifier
++`ai.vexl.assistant`, CFBundleName `corespeechd`, CFBundleDisplayName `Vexl`** —
++verified directly from the built Info.plist. Full packaging stops at the
++Parakeet Neural Engine helper, which requires Xcode 26 / Swift 6.2; the release
++workflow runs on `macos-26`, and both release workflows now call
++`verify-packaged-identity.mjs` on their artifacts.
++
+ ## Setup — first-run BYOK + installers
+ 
+ - The welcome screen offers “Use my own API keys”, which opens Settings › AI
+diff --git a/scripts/__tests__/packagedIdentity.test.mjs b/scripts/__tests__/packagedIdentity.test.mjs
+new file mode 100644
+index 00000000..96b68105
+--- /dev/null
++++ b/scripts/__tests__/packagedIdentity.test.mjs
+@@ -0,0 +1,35 @@
++// The packaged app must present the stealth alias on disk and Vexl where the
++// user looks. Pure checks, shared by the macOS and Windows release workflows.
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { checkMacIdentity, checkWindowsArtifacts } from '../verify-packaged-identity.mjs';
++
++const disguise = 'corespeechd';
++const brand = { displayName: 'Vexl', bundleId: 'ai.vexl.assistant' };
++
++test('the intended macOS identity passes', () => {
++  assert.deepEqual(checkMacIdentity({
++    CFBundleIdentifier: 'ai.vexl.assistant', CFBundleName: 'corespeechd', CFBundleDisplayName: 'Vexl',
++  }, disguise, brand), []);
++});
++
++test('a brand-named executable (helper lookup crash) fails', () => {
++  const errors = checkMacIdentity({
++    CFBundleIdentifier: 'ai.vexl.assistant', CFBundleName: 'Vexl', CFBundleDisplayName: 'Vexl',
++  }, disguise, brand);
++  assert.equal(errors.length, 1);
++  assert.match(errors[0], /CFBundleName/);
++});
++
++test('the old alias bundle id fails', () => {
++  const errors = checkMacIdentity({
++    CFBundleIdentifier: 'com.apple.corespeechd', CFBundleName: 'corespeechd', CFBundleDisplayName: 'Vexl',
++  }, disguise, brand);
++  assert.match(errors[0], /CFBundleIdentifier/);
++});
++
++test('Windows artifacts keep the stealth product name', () => {
++  assert.deepEqual(checkWindowsArtifacts(['/x/corespeechd-Setup-3.2.1.exe', '/x/corespeechd-3.2.1-x64.exe'], 'corespeechd'), []);
++  assert.equal(checkWindowsArtifacts(['/x/Vexl-Setup.exe'], 'corespeechd').length, 1);
++  assert.equal(checkWindowsArtifacts(['/x/readme.txt'], 'corespeechd').length, 1);
++});
+diff --git a/scripts/__tests__/packaging-config.test.mjs b/scripts/__tests__/packaging-config.test.mjs
+index 4e6bf1f0..ef9c108f 100644
+--- a/scripts/__tests__/packaging-config.test.mjs
++++ b/scripts/__tests__/packaging-config.test.mjs
+@@ -38,6 +38,8 @@ test('both installers have a release workflow', () => {
+   assert.match(win, /electron-builder --win nsis portable/);
+   assert.match(win, /actions\/upload-artifact/);
+   assert.match(win, /premium/);
++  assert.match(mac, /verify-packaged-identity\.mjs --app/);
++  assert.match(win, /verify-packaged-identity\.mjs --exe/);
+   // The Windows installer must be the same two targets package.json declares.
+   const targets = (pkg.build?.win?.target ?? []).map((t) => (typeof t === 'string' ? t : t.target));
+   assert.deepEqual(targets, ['nsis', 'portable']);
+diff --git a/scripts/verify-packaged-identity.mjs b/scripts/verify-packaged-identity.mjs
+new file mode 100644
+index 00000000..16a5cd5e
+--- /dev/null
++++ b/scripts/verify-packaged-identity.mjs
+@@ -0,0 +1,84 @@
++#!/usr/bin/env node
++// Verify the identity a packaged app actually presents: the stealth alias on
++// disk, the Vexl brand where the user sees it.
++//
++//   node scripts/verify-packaged-identity.mjs --app release/mac-arm64/corespeechd.app
++//   node scripts/verify-packaged-identity.mjs --exe release/corespeechd-Setup-*.exe
++//
++// macOS: CFBundleIdentifier = ai.vexl.assistant, CFBundleName = stealth alias
++// (Electron finds "<alias> Helper.app" by it), CFBundleDisplayName = Vexl.
++// Windows: the exe keeps the stealth executable name; the brand is on the
++// shortcut/installer (build.nsis.shortcutName), so the check is that the exe
++// exists and carries the stealth product version resource.
++import fs from 'node:fs';
++import path from 'node:path';
++import { execFileSync } from 'node:child_process';
++import { fileURLToPath } from 'node:url';
++import { createRequire } from 'node:module';
++import { isEntryScript } from './lib/is-entry-script.mjs';
++
++const require = createRequire(import.meta.url);
++const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
++
++/** Pure: does this Info.plist show the intended identity? Returns error strings. */
++export function checkMacIdentity(plist, disguise, brand) {
++  const errors = [];
++  const id = plist?.CFBundleIdentifier;
++  const name = plist?.CFBundleName;
++  const display = plist?.CFBundleDisplayName;
++  if (id !== brand.bundleId) errors.push(`CFBundleIdentifier is "${id}", want "${brand.bundleId}"`);
++  if (name !== disguise) errors.push(`CFBundleName is "${name}", want the stealth alias "${disguise}"`);
++  if (display !== brand.displayName) errors.push(`CFBundleDisplayName is "${display}", want "${brand.displayName}"`);
++  return errors;
++}
++
++/** Pure: the Windows exe/installer names must come from the stealth identity. */
++export function checkWindowsArtifacts(files, productName) {
++  const errors = [];
++  if (!files.some((f) => f.toLowerCase().endsWith('.exe'))) errors.push('no .exe artifact found');
++  for (const f of files.filter((x) => x.toLowerCase().endsWith('.exe'))) {
++    if (!path.basename(f).toLowerCase().includes(productName.toLowerCase())) {
++      errors.push(`${path.basename(f)} does not carry the stealth product name "${productName}"`);
++    }
++  }
++  return errors;
++}
++
++function macIdentity(appPath) {
++  const plistPath = path.join(appPath, 'Contents', 'Info.plist');
++  const json = execFileSync('plutil', ['-convert', 'json', '-o', '-', plistPath], { encoding: 'utf8' });
++  return JSON.parse(json);
++}
++
++function main() {
++  const args = process.argv.slice(2);
++  const appIndex = args.indexOf('--app');
++  const exeIndex = args.indexOf('--exe');
++  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
++  const brand = require(path.join(ROOT, 'scripts', 'brand-name.cjs'));
++  const disguise = require(path.join(ROOT, 'scripts', 'disguise-name.cjs'));
++  let errors = [];
++
++  if (appIndex >= 0) {
++    const appPath = path.resolve(args[appIndex + 1]);
++    if (!fs.existsSync(path.join(appPath, 'Contents', 'Info.plist'))) {
++      console.error(`[identity] no Info.plist at ${appPath}`);
++      process.exit(2);
++    }
++    errors = checkMacIdentity(macIdentity(appPath), disguise.darwin, brand);
++  } else if (exeIndex >= 0) {
++    const files = args.slice(exeIndex + 1).map((f) => path.resolve(f));
++    errors = checkWindowsArtifacts(files, pkg.build?.productName ?? '');
++  } else {
++    console.error('usage: verify-packaged-identity.mjs --app <App.app> | --exe <installer.exe...>');
++    process.exit(2);
++  }
++
++  if (errors.length) {
++    console.error(`[identity] FAIL\n  - ${errors.join('\n  - ')}`);
++    process.exit(1);
++  }
++  console.log('[identity] PASS — stealth on disk, Vexl where the user looks.');
++}
++
++if (isEntryScript(import.meta.url)) main();
+diff --git a/tests/capture/capture-exclusion.check.mjs b/tests/capture/capture-exclusion.check.mjs
+index 06cd2cf2..2866cf2b 100644
+--- a/tests/capture/capture-exclusion.check.mjs
++++ b/tests/capture/capture-exclusion.check.mjs
+@@ -184,7 +184,10 @@ async function capture(display) {
+     'desktopCapturer.getSources',
+   );
+   const src = sources.find((s) => s.display_id === String(display.id)) ?? sources[0];
+-  if (!src || src.thumbnail.isEmpty()) throw new Error('capture returned no image');
++  // macOS returns an EMPTY source list when the display is asleep (pmset
++  // displaysleepnow); wake it (caffeinate -u, or click) and re-run.
++  if (!src) throw new Error('desktopCapturer returned no screen source (is the display asleep?)');
++  if (src.thumbnail.isEmpty()) throw new Error('capture returned an empty image (is the display asleep?)');
+   return src.thumbnail.toBitmap(); // BGRA on both supported platforms
+ }
+ 

@@ -1,0 +1,147 @@
+From fde9818a1d31f15af4cbcf5b8dfd92308aa844a6 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:22:34 -0500
+Subject: [PATCH 012/130] Add injectable capture-exclusion assurance (macOS 15+
+ unverified, Windows <19041 degraded) with branch tests
+
+---
+ .../CaptureGuardExclusionSupport.test.mjs     | 75 +++++++++++++++++++
+ electron/utils/stealthProtection.ts           | 39 ++++++++++
+ 2 files changed, 114 insertions(+)
+ create mode 100644 electron/utils/__tests__/CaptureGuardExclusionSupport.test.mjs
+
+diff --git a/electron/utils/__tests__/CaptureGuardExclusionSupport.test.mjs b/electron/utils/__tests__/CaptureGuardExclusionSupport.test.mjs
+new file mode 100644
+index 00000000..d04df3d4
+--- /dev/null
++++ b/electron/utils/__tests__/CaptureGuardExclusionSupport.test.mjs
+@@ -0,0 +1,75 @@
++// What setContentProtection can honestly promise per OS, from the DOCUMENTED
++// APIs only. Platform and OS version are INJECTED, so every branch runs from
++// any host (process.platform is never touched).
++//   Windows 10 < 2004 (build < 19041): the call is accepted but only blacks the
++//   window out (WDA_MONITOR). Windows 10 2004+/11: WDA_EXCLUDEFROMCAPTURE.
++//   macOS: NSWindowSharingNone; on macOS 15+ ScreenCaptureKit clients can ignore
++//   it (Electron's own setContentProtection docs), so it is never "verified".
++// Also pins that no user-facing help copy promises guaranteed invisibility.
++//
++// Run: npm run build:electron && node --test electron/utils/__tests__/CaptureGuardExclusionSupport.test.mjs
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { createRequire } from 'node:module';
++import path from 'node:path';
++import { fileURLToPath, pathToFileURL } from 'node:url';
++
++const require = createRequire(import.meta.url);
++const here = path.dirname(fileURLToPath(import.meta.url));
++const { resolveCaptureExclusionSupport } = require(path.resolve(here, '../../../dist-electron/electron/utils/stealthProtection.js'));
++
++const MATRIX = [
++  // [platform, systemVersion, mechanism, assurance, label]
++  ['darwin', '14.6.1', 'NSWindowSharingNone', 'documented', 'macOS 14'],
++  ['darwin', '15.0', 'NSWindowSharingNone', 'unverified', 'macOS 15.0 (ScreenCaptureKit can ignore sharingType)'],
++  ['darwin', '15.4.1', 'NSWindowSharingNone', 'unverified', 'macOS 15.4.1'],
++  ['darwin', '26.1', 'NSWindowSharingNone', 'unverified', 'macOS 26'],
++  ['darwin', '27.2.1', 'NSWindowSharingNone', 'unverified', 'macOS 27 (this dev machine)'],
++  ['darwin', undefined, 'NSWindowSharingNone', 'unknown', 'macOS, version unreadable'],
++  ['darwin', 'garbage', 'NSWindowSharingNone', 'unknown', 'macOS, garbage version'],
++  ['win32', '10.0.10240', 'WDA_MONITOR', 'degraded', 'Windows 10 1507'],
++  ['win32', '10.0.18363', 'WDA_MONITOR', 'degraded', 'Windows 10 1909 (< 19041)'],
++  ['win32', '10.0.19040', 'WDA_MONITOR', 'degraded', 'one build below the gate'],
++  ['win32', '10.0.19041', 'WDA_EXCLUDEFROMCAPTURE', 'documented', 'Windows 10 2004 (the gate)'],
++  ['win32', '10.0.19045', 'WDA_EXCLUDEFROMCAPTURE', 'documented', 'Windows 10 22H2'],
++  ['win32', '10.0.22631', 'WDA_EXCLUDEFROMCAPTURE', 'documented', 'Windows 11 23H2'],
++  ['win32', '10.0.26100', 'WDA_EXCLUDEFROMCAPTURE', 'documented', 'Windows 11 24H2'],
++  ['win32', '6.1.7601', 'WDA_MONITOR', 'degraded', 'Windows 7'],
++  ['win32', undefined, 'WDA_EXCLUDEFROMCAPTURE', 'unknown', 'Windows, version unreadable'],
++  ['win32', '10.0', 'WDA_EXCLUDEFROMCAPTURE', 'unknown', 'Windows, no build number'],
++  ['linux', '6.8.0', 'none', 'unsupported', 'Linux'],
++  ['freebsd', undefined, 'none', 'unsupported', 'FreeBSD'],
++];
++
++for (const [platform, version, mechanism, assurance, label] of MATRIX) {
++  test(`${label}: ${mechanism} / ${assurance}`, () => {
++    assert.deepEqual(resolveCaptureExclusionSupport(platform, version), { mechanism, assurance });
++  });
++}
++
++test('only documented-capable builds are ever "documented"; macOS 15+ is never "documented"', () => {
++  for (let major = 15; major <= 40; major++) {
++    assert.notEqual(resolveCaptureExclusionSupport('darwin', `${major}.0`).assurance, 'documented');
++  }
++});
++
++test('the process.platform of the host is not consulted', () => {
++  // Same answer for the injected platform no matter where this runs.
++  const host = process.platform;
++  for (const injected of ['darwin', 'win32', 'linux']) {
++    assert.ok(resolveCaptureExclusionSupport(injected, '10.0.19045'));
++  }
++  assert.equal(process.platform, host);
++});
++
++test('help copy never promises guaranteed invisibility and carries each platform caveat', async () => {
++  const help = await import(pathToFileURL(path.resolve(here, '../../../src/lib/helpContent.mjs')).href);
++  const claim = /guarantee|100\s*%|undetectable by (all|any)|cannot be (seen|detected|captured)|can't be (seen|detected|captured)|never (be )?(seen|detected)/i;
++  for (const platform of ['darwin', 'win32']) {
++    const { undetectable } = help.getPlatformFacts(platform);
++    assert.ok(undetectable.caveat && undetectable.caveat.length > 10, `${platform}: caveat missing`);
++    assert.doesNotMatch(`${undetectable.hides} ${undetectable.caveat}`, claim, `${platform}: help copy over-claims`);
++  }
++  assert.match(help.getPlatformFacts('win32').undetectable.caveat, /2004/, 'Windows caveat must name the build gate');
++  assert.match(help.getPlatformFacts('darwin').undetectable.caveat, /can still see/i, 'macOS caveat must admit capture apps can still see it');
++});
+diff --git a/electron/utils/stealthProtection.ts b/electron/utils/stealthProtection.ts
+index f1f2ae48..5bfdcbdb 100644
+--- a/electron/utils/stealthProtection.ts
++++ b/electron/utils/stealthProtection.ts
+@@ -27,6 +27,8 @@
+ // scheduler is injectable so tests don't wait on real timers. See
+ // __tests__/stealthProtection.test.mjs.
+ 
++import { resolveWindowsCaptureMode } from './windowsCaptureMode';
++
+ export interface StealthProtectionWindow {
+   /** Stable label for diagnostics (e.g. 'launcher', 'overlay-pill'). */
+   label: string;
+@@ -227,3 +229,40 @@ export function createStealthProtectionLoop(deps: StealthProtectionDeps): Stealt
+ 
+   return loop;
+ }
++
++/**
++ * What setContentProtection() can honestly promise on this OS, from the
++ * DOCUMENTED APIs only (Electron's wrapper of SetWindowDisplayAffinity on
++ * Windows, NSWindow.sharingType on macOS). Pure: platform and the OS version
++ * are injected. `systemVersion` is Electron's process.getSystemVersion()
++ * ("10.0.19045" on Windows, "15.1.1" on macOS), NOT os.release().
++ *
++ *  - documented:  the OS documents that capture skips the window.
++ *  - degraded:    the call is accepted but only blacks the window out (Windows
++ *                 before 10 version 2004).
++ *  - unverified:  applied, but macOS 15+ ScreenCaptureKit clients can capture
++ *                 the window anyway (Electron's own setContentProtection docs).
++ *                 Never claim exclusion there without a physical capture test.
++ *  - unknown / unsupported: version unreadable / no such API on this platform.
++ */
++export type CaptureExclusionAssurance = 'documented' | 'degraded' | 'unverified' | 'unknown' | 'unsupported';
++export interface CaptureExclusionSupport {
++  mechanism: 'WDA_EXCLUDEFROMCAPTURE' | 'WDA_MONITOR' | 'NSWindowSharingNone' | 'none';
++  assurance: CaptureExclusionAssurance;
++}
++
++export function resolveCaptureExclusionSupport(
++  platform: NodeJS.Platform,
++  systemVersion?: string,
++): CaptureExclusionSupport {
++  if (platform === 'darwin') {
++    const major = parseInt(String(systemVersion ?? '').split('.')[0], 10);
++    if (!Number.isFinite(major)) return { mechanism: 'NSWindowSharingNone', assurance: 'unknown' };
++    return { mechanism: 'NSWindowSharingNone', assurance: major >= 15 ? 'unverified' : 'documented' };
++  }
++  const mode = resolveWindowsCaptureMode(platform, systemVersion);
++  if (mode === 'excluded') return { mechanism: 'WDA_EXCLUDEFROMCAPTURE', assurance: 'documented' };
++  if (mode === 'blacked_out') return { mechanism: 'WDA_MONITOR', assurance: 'degraded' };
++  if (mode === 'unknown') return { mechanism: 'WDA_EXCLUDEFROMCAPTURE', assurance: 'unknown' };
++  return { mechanism: 'none', assurance: 'unsupported' };
++}

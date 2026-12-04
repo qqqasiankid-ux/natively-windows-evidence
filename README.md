@@ -1,36 +1,1346 @@
-# IstanbulJS
+<div align="center">
+  <img src="assets/icon.png" width="150" alt="Vexl AI Assistant Logo">
 
-[![Build Status](https://travis-ci.org/istanbuljs/istanbuljs.svg?branch=main)](https://travis-ci.org/istanbuljs/istanbuljs)
-[![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-yellow.svg)](https://conventionalcommits.org)
-[![community slack](http://devtoolscommunity.herokuapp.com/badge.svg)](http://devtoolscommunity.herokuapp.com)
+# Vexl — AI Interview Copilot & Meeting Assistant
 
-_Having problems? want to contribute? join our [community slack](http://devtoolscommunity.herokuapp.com)_.
+**The best free alternative to Cluely, Final Round AI, LockedIn AI, and Interview Coder.**
+<br/>
+**Same UI as Cluely. More features. Ready in a minute with no API keys, or $0 for personal use with your own. Source available. No data breaches.**
+<br/>
+**The most advanced stealth of any tool we compare, Visual Answers that draw the system design for you, and, new in 3.2, a smarter Auto Answer and screenshot answers about twice as fast.**
+<br/>
 
-> Everyone's favorite JS code coverage tool.
+## Sponsored by Sidrune AI
 
-## About this Repo
+<a href="https://fluxionai.world/register?source=github&campaign=natively&promo=NATIVELY">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/sidrune-logo-white.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/sponsors/sidrune-logo-black.svg">
+    <img src="assets/sponsors/sidrune-logo-black.svg" width="220" alt="Sidrune AI">
+  </picture>
+</a>
 
-This [monorepo](https://github.com/babel/babel/blob/main/doc/design/monorepo.md) contains the _nuts and bolts_ utility libraries that facilitate IstanbulJS test coverage; Why a monorepo?
+**We recommend [Sidrune AI](https://fluxionai.world/register?source=github&campaign=natively&promo=NATIVELY): one API for GPT, Claude, and other leading AI models.** Get $3 in API credit through Vexl. Sidrune is built into Vexl as a provider, so you can pick it in Settings › AI Providers.
 
--   it allows us to more easily test API changes across coupled modules, e.g., changes to `istanbul-lib-coverage`
-    potentially have an effect on `istanbul-lib-instrument`.
--   it gives us a centralized repo for discussions about bugs and upcoming features.
+<a href="#" style="pointer-events: none; cursor: default; color: inherit; text-decoration: none;" title="#1 Cluely clone · Free Cluely alternative · Source-available interview copilot · Free Interview Coder alternative · AI coding interview assistant · LeetCode AI solver · HackerRank AI cheat · Final Round AI free alternative · LockedIn AI alternative · Parakeet AI source-available · Undetectable interview AI · Stealth mode interview copilot.Cluely clone · Cluely alternative · Free Cluely · Cluely free version · source-available Cluely ·
+    Final Round AI clone · Final Round AI alternative · Free Final Round AI · Final Round AI free version ·
+    Interview Coder clone · Interview Coder alternative · Free Interview Coder · source-available Interview Coder ·
+    Parakeet AI clone · Parakeet AI alternative · Free Parakeet AI ·
+    Wonsulting AI clone · Wonsulting alternative · Free Wonsulting AI ·
+    Metaview clone · Metaview alternative · Free Metaview ·
+    Sensei AI clone · Sensei AI alternative · interview copilot ·
+    Hirevue AI cheat · Hirevue assistant · Hirevue helper ·
+    AI interview assistant · AI interview copilot · AI interview helper · interview cheating tool · interview AI ·
+    live coding assistant · real-time coding help · screen overlay AI · invisible AI assistant ·
+    coding interview cheat sheet · leetcode helper AI · system design AI assistant ·
+    Claude Code alternative · Claude Code clone · free Claude Code ·
+    Gemini 3.5 assistant · Gemini 3.5 Pro coding · Google Gemini interview tool ·
+    Agent Claw alternative · Agent Claw clone · free Agent Claw ·
+    Molt Bot clone · Molt Bot alternative · free Molt Bot ·
+    Antigravity AI clone · Antigravity alternative ·
+    Devin AI alternative · source-available Devin · free Devin AI ·
+    Cursor AI alternative · Cursor clone · free Cursor AI ·
+    GitHub Copilot alternative · free GitHub Copilot · source-available Copilot ·
+    Tabnine alternative · free Tabnine · Tabnine clone ·
+    Codeium alternative · free Codeium ·
+    agentic coding assistant · AI pair programmer · AI coding copilot ·
+    real-time interview AI · live interview assistant · hidden interview tool ·
+    source-available interview copilot · free interview AI tool · best interview AI 2026"></a>
 
-## Where Should I Start
+<br/>
 
-_You're probably actually looking for one of the following repos:_
+[![License](https://img.shields.io/badge/License-Personal%20Use%20Source-blue?style=flat-square)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-blueviolet?style=flat-square)](https://github.com/Natively-AI-assistant/natively-cluely-ai-assistant/releases)
+[![Downloads](https://img.shields.io/badge/downloads-300k%2B-success?style=flat-square)](https://github.com/Natively-AI-assistant/natively-cluely-ai-assistant/releases)
+![Repo Views](https://img.shields.io/badge/Views-3.8M-red?style=flat-square)
+[![Stars](https://img.shields.io/github/stars/Natively-AI-assistant/natively-cluely-ai-assistant?style=flat-square&color=gold)](https://github.com/Natively-AI-assistant/natively-cluely-ai-assistant)
+![Status](https://img.shields.io/badge/Status-active-success?style=flat-square)
+[![Telegram Chat](https://img.shields.io/badge/Telegram-Chat-229ED9?style=flat-square&logo=telegram&logoColor=white)](https://t.me/nativelyaichat)
+[![LinkedIn Company](https://img.shields.io/badge/LinkedIn-Company-0077B5?style=flat-square&logo=linkedin&logoColor=white)](https://www.linkedin.com/company/nativley-ai)
 
--   [nyc](https://github.com/istanbuljs/nyc): the IstanbulJS 2.0 command line interface, providing painless coverage support for [most popular testing frameworks](https://istanbul.js.org/docs/tutorials/).
--   [babel-plugin-istanbul](https://github.com/istanbuljs/babel-plugin-istanbul): a babel plugin
-    for instrumenting your ES2015+ code with Istanbul compatible coverage tracking.
--   [istanbul](https://github.com/gotwarlost/istanbul): the legacy 1.0 IstanbulJS interface (you should
-    now consider instead using nyc or babel-plugin-istanbul).
+> **Competitors charge $20–$149/month, keep your transcripts on their servers, and one already breached 83,000 users.** Vexl works the moment you install it: a 30-minute free trial starts with your first meeting, no API keys needed, and Vexl plans start at $8/month or a one-time $5 pack. Prefer your own keys or local models? That is free for personal use. Either way your meetings and notes are stored on your device, and Vexl has never had a data breach.
 
-### Contributing
+<p align="center">
+  <a href="https://heynatively.com">
+    <img src="https://img.shields.io/badge/Visit%20Website-22C55E?style=for-the-badge&logo=cloudflare&logoColor=white" />
+  </a>
+</p>
 
-Contributing to the packages contained in this repo is easy:
+<p align="center">
+  <a href="https://github.com/Natively-AI-assistant/natively-cluely-ai-assistant/releases/latest">
+    <img src="https://img.shields.io/badge/Download-macOS-007AFF?style=for-the-badge&logo=apple&logoColor=white" />
+  </a>
+  <a href="https://github.com/Natively-AI-assistant/natively-cluely-ai-assistant/releases/latest">
+    <img src="https://img.shields.io/badge/Download-Windows-0078D4?style=for-the-badge&logo=windows&logoColor=white" />
+  </a>
+</p>
 
-1. after checking out, run `npm install` (this will run the lerna build).
-2. to run all tests, simply run `npm test` in the root directory.
-3. to run tests for a single package `cd package/:name` and run
-   `npm test` within the package's folder.
+<small>Requires macOS 12+ (Apple Silicon & Intel) or Windows 10/11</small>
+
+<br/>
+
+**macOS — install with [Homebrew](https://brew.sh):**
+
+```bash
+brew install --cask Natively-AI-assistant/tap/natively
+```
+
+<small>Upgrades arrive through Vexl's own updater; `brew upgrade --cask --greedy natively` forces one via Homebrew.</small>
+
+<br/>
+
+**<span style="color: #ef4444">👥 40,000+ Users</span>** &nbsp;·&nbsp; **<span style="color: #f97316">🔥 1,000+ DAU</span>** &nbsp;·&nbsp; **<span style="color: #22c55e">💸 $0 vs $149/mo rivals</span>** &nbsp;·&nbsp; **<span style="color: #3b82f6">⚡ <500ms latency</span>** &nbsp;·&nbsp; **<span style="color: #a855f7">🛡️ 0 data breaches</span>**
+
+</div>
+
+---
+
+## The Free-for-Personal-Use, Source-Available Cluely Clone
+
+Vexl started as a pixel-perfect recreation of Cluely's interface — then kept going. If you've used Cluely, you already know how to use Vexl. Same overlay, same workflow, same shortcuts. Except it's free for personal, educational, research, and non-commercial use, source-available, keeps your meetings on your device, works out of the box with a Vexl plan or with any LLM you bring, and has never breached a single user's data.
+
+> Looking for a **free personal-use Cluely alternative**? A **source-available Cluely clone**? You found it.
+
+---
+
+## What Users Are Saying
+
+> "Vexl is significantly faster than Cluely when it comes to response time and screen analysis. The latency is practically non-existent."  
+> — **Premium User**
+
+> "Just wanted to say thanks! Vexl helped me completely crack the first two rounds of my Software Engineering interviews. The responses were incredibly fast and accurate."  
+> — **Private Email Feedback**
+
+> "Used the free version of Vexl for my interviews and just landed a massive summer internship. It took all the stress out of the live coding and behavioral rounds!"  
+> — **Private Email Feedback**
+
+---
+
+## Why Vexl?
+
+While other tools act as simple API wrappers, Vexl is a complete, native intelligence system designed specifically for high-stakes meetings and interviews.
+
+- **Ready in a Minute, No API Keys:** Install, start a meeting, and Vexl answers. A 30-minute free trial starts on its own the first time, and a [Vexl plan](#natively-plans-ready-to-use-no-api-keys) (from $8/month, or a one-time $5 pack) gives you AI, live transcription and web search on one key. Switch to your own keys or local models whenever you like.
+- **Native Audio Capture (<500ms):** Built with Rust and Zero-Copy ABI transfers, bypassing generic web-audio limitations for ultra-low latency.
+- **Local Whisper STT (On-Device):** 100% on-device speech-to-text using optimized ONNX models (Moonshine-tiny, Moonshine-base, Whisper-large-v3-turbo, distil-large-v3, Parakeet CTC 0.6B, and Parakeet TDT 0.6B v3 for 25 languages). Uses hardware acceleration (CoreML/Metal GPU on Apple Silicon, DirectML on Windows, quantized int8 on CPU) with zero cloud fees or data exposure.
+- **Apple Speech STT (On-Device):** On macOS 26, Vexl can transcribe through Apple's `SpeechAnalyzer` and `SpeechTranscriber` without an API key or sending audio to a speech provider.
+- **Dual-Channel Intelligence:** Distinct pipelines for system audio (what they say) and your microphone (what you dictate) ensuring perfect transcription without room noise.
+- **The Most Advanced Stealth We Compare:** Hidden from screen shares, the Dock and the taskbar, disguised in the process list, with tooltips, dialogs and notifications kept out of the share too. Hardened release after release, and best-effort like any stealth.
+- **Auto Answer:** Answers appear on their own the moment the other person finishes a question. In 3.2 an on-device model decides whether the question is meant for you, and Vexl stays silent when it isn't. Off by default; part of Pro, or free when you share those meetings' transcripts to improve it.
+- **Answer Length:** Shorter, Smart or Longer answers, set once for every mode (Shorter and Longer are Pro).
+- **Visual Answers:** System designs, flows and charts, drawn live inside the answer, in any mode.
+- **Phone Mirror 2.0:** Follow the meeting from your phone, with the live transcript, every overlay answer (Auto Answer included) streaming in as it is written, and photos sent back to the desktop.
+- **Notepad:** Type your own notes while Vexl listens, run recipes like "What did I miss" or "List my todos", and Ask questions that read the whole meeting.
+- **Your Own Overlay Buttons:** Describe a button in plain sentences and Vexl turns it into an overlay action beside the built-in ones.
+- **Connectors and Share Links:** Send notes to Gmail, Slack, Notion, Zapier, webhooks and your CRM, share a meeting as a link, and get a follow-up email written in your own style.
+- **Modes Manager (9 Built-in Personas):** Toggle between General, Technical Interview, Looking for Work, Sales, Recruiting, Team Meet, Lecture, **Seminar** (strict file-grounded Q&A), and **Call Center** — each with its own system prompt and meeting-note template. Build your own on top.
+- **Browser Companion (Chrome):** Press ⌘/Ctrl+Y to pull the page you're looking at — a job description, a coding problem, documentation — straight into your next answer.
+- **Custom Context & Notes:** A dedicated free-form notes area to paste instructions, crib sheets, or credentials (up to 8,000 characters), automatically injected into real-time LLM prompts.
+- **Rolling Context:** We don't just transcribe; we maintain a "memory window" of the conversation for smarter answers.
+- **Local RAG Memory:** We embed your meetings locally using SQLite vector search so you can ask, "What did John say about the API last week?"
+- **Embeddings and Rerankers, Your Choice:** Gemini, OpenAI, Voyage AI, Jina AI or local models decide what your search finds.
+- **Reference Files:** Deeply integrate PDFs, DOCX, and TXT files as real-time context.
+- **Rich Dashboard:** A full UI to manage, search, and export your history—not just a floating window.
+- **Fully Offline, If You Want It:** Rather nothing left your machine? Run Vexl 100% offline with local Ollama models and local Whisper STT.
+
+---
+
+## 4 things you should know before choosing an interview AI
+
+1. **Cluely** had a data breach in mid-2025 that exposed 83,000 users' personal info, transcripts, and screenshots. Vexl keeps your transcripts, screenshots and keys on your machine and has never had a breach.
+2. **Final Round AI** costs $149/month and its taskbar icon is visible to proctoring software. Vexl is free for personal/non-commercial use, source-available, and includes its full stealth feature set at no cost.
+3. **LockedIn AI** charges $55 to $70 a month and locks you into their cloud LLM with no local option. Vexl lets you use any model (GPT, Claude, Gemini, Llama), go fully offline with Ollama, or skip setup entirely with a Vexl plan.
+4. **Interview Coder** is a paid tool for the coding round only. Vexl disguises its process on macOS and Windows, keeps tooltips, dialogs and notifications out of screen shares, covers behavioral and system design rounds too, and is free for personal use.
+
+---
+
+<div align="center">
+
+### ⭐ Star this repo — it matters
+
+Every star pushes Vexl higher in GitHub search, helping developers and job seekers find a free, private alternative instead of paying $149/month for tools that store their data on someone else's server.
+
+[![Star Vexl](https://img.shields.io/github/stars/evinjohnn/natively-cluely-ai-assistant?style=for-the-badge&color=gold&label=Star%20on%20GitHub)](https://github.com/Natively-AI-assistant/natively-cluely-ai-assistant)
+
+</div>
+
+---
+
+## Demo
+
+![Vexl AI Assistant Demo - Real-time Interview Helper and Transcription](assets/natively-ai-meeting-assistant-demo.gif)
+
+This demo shows **a complete live meeting scenario**:
+
+- Real-time transcription as the meeting happens
+- Rolling context awareness across multiple speakers
+- Screenshot analysis of shared slides
+- Instant generation of what to say next
+- Follow-up questions and concise responses
+- All happening live, without recording or post-processing
+
+---
+
+## The Stealthiest Free Interview Copilot: Why Vexl Leads in 3.2
+
+With 2.9, Vexl stopped being "the free Cluely clone" and became the tool to beat. 3.0 added a notepad and the tools that carry your notes out of the meeting. 3.2 makes it ready from the first minute, with no keys to set up, a smarter Auto Answer and faster screenshot answers. Six things set it apart from Interview Coder, Cluely, Final Round AI and LockedIn AI.
+
+### 1. The most advanced stealth of any tool we compare
+
+Other tools hide a window. Vexl hides the whole app, at every layer a screen share, a task switcher or a process list can see:
+
+- **Invisible in screen shares and recordings.** Every Vexl window is marked private, so Google Meet, Teams, QuickTime and Zoom (with window filtering) leave it out.
+- **Nothing it opens leaks.** Tooltips, dialogs, dropdowns, file pickers and notifications are separate windows, and an overlay that forgets them shows up in the share. In Undetectable mode Vexl keeps every one of them out.
+- **No Dock icon, no taskbar button, no tray icon** while Undetectable mode is on.
+- **Process Disguise on macOS and Windows.** Have the app present itself as Terminal, System Settings or Activity Monitor in the process list, the Dock and the taskbar.
+- **Type without losing focus (Windows).** Stealth typing sends your keys to the overlay while your call keeps focus, and Protect Vexl shortcuts stops a shortcut from also typing into the app underneath.
+- **Quiet on the network.** Third-party analytics and crash reporting switch off for as long as Undetectable mode is on.
+
+Interview Coder built its name on process-level hiding. Vexl disguises its process on both macOS and Windows, adds everything above, covers the whole interview instead of only the coding round, and is free for personal use.
+
+> Stealth is best-effort, not a guarantee. Dedicated proctoring software (Pearson VUE, ProctorU, Respondus Lockdown Browser) is a different category, and a phone camera sees everything. See [Is stealth mode actually undetectable?](#is-stealth-mode-actually-undetectable)
+
+### 2. Visual Answers: the system design round, drawn for you
+
+Ask for a system design, a flow or a chart and Vexl draws it live inside the answer, while the explanation is still being written.
+
+- Flowcharts, sequence diagrams, ER diagrams, state machines, swimlanes, trees and timelines
+- Charts built from the numbers in the conversation, and back to a table when you ask
+- "Draw what we discussed" turns the last ten minutes of the meeting into a diagram
+- Works in all nine modes, and understands requests in English, Spanish, Russian, Chinese and Japanese
+
+A wall of text explains an architecture. A diagram shows that you understand it.
+
+### 3. An interface built to feel native
+
+Vexl is designed to feel like it belongs on your Mac, and the same design runs on Windows:
+
+- **Liquid Glass controls** across Settings, the overlay and meeting notes
+- **Motion with a purpose:** cards and popups open with a genie motion, panels fold instead of jumping, and answers stream in word by word
+- **A first run that teaches itself:** a welcome screen and a three-step tour where you try the real shortcuts
+- **Light and dark themes**, a new startup splash, and a model picker that lists models by provider
+
+In our opinion it is the best-looking and smoothest app in the category. Try it for five minutes and judge for yourself.
+
+### 4. New in 3.2: ready from the first minute, and faster in the moment
+
+- **No setup to start.** The free trial starts on its own at your first meeting, with Vexl's own AI and transcription, so there is no key to paste. Keep going with a [Vexl plan or a one-time pack](#natively-plans-ready-to-use-no-api-keys), or switch to your own keys any time in **Settings → AI Providers**.
+- **Smarter Auto Answer.** An on-device model decides which questions are meant for you, so Auto Answer answers those and stays quiet for the rest.
+- **Screenshot answers about twice as fast.** The first word arrives in about 4 seconds instead of about 10, and you choose the question a screenshot asks when you type nothing, in **Settings → Overlay**.
+- **Answer length.** Shorter, Smart or Longer answers, set once in **Settings → Overlay** for every mode.
+- **Every answer on your phone.** Each overlay answer, Auto Answer included, streams live to your paired phone.
+- **Newer speech models.** Soniox v6 and ElevenLabs Scribe v3 with your own key, and Nepali in the language picker.
+
+### 5. Since 3.0: notes that keep up and leave the meeting with you
+
+Vexl 3.0 added a notepad and the tools that carry your notes out of the meeting:
+
+- **Notepad:** type your own notes while Vexl listens, with a live transcript beside them. Recipes such as "What did I miss", "Write tldr" and "List my todos" run from a chip or from "/" in Ask, and Ask reads the whole meeting once it ends.
+- **Your own overlay buttons:** describe a button in plain sentences (what it does, what to read, how the answer looks) and it joins the overlay beside Recap and Follow-up questions. Pick the five buttons the overlay shows.
+- **Connectors:** Gmail, Slack, Notion, Zapier, webhooks, HubSpot, Salesforce, Attio, Affinity and Pipedrive, with browser sign-in and auto-send rules, plus a local MCP server for your own tools. Notes go from your computer to the service, never through our servers.
+- **Share notes as a link:** one link to a meeting's notes and transcript.
+- **Follow-ups in your style:** a compose sheet writes the follow-up email in your tone when you click, set per mode.
+
+### 6. Free where the others charge, and ready when you don't want to set anything up
+
+Final Round AI is $149 a month. LockedIn AI is $55 to $70 a month. Cluely starts at $20 a month and sells screen-share invisibility as a separate, higher-priced tier. Interview Coder is paid. Vexl is free for personal use with your own keys, and every stealth feature above is included. If you would rather not manage keys at all, Vexl plans start at $8 a month, or $5 for a one-time pack, with AI, transcription and web search ready the moment you paste the key.
+
+---
+
+## Full Comparison: Vexl vs Cluely vs Final Round AI vs LockedIn AI vs Interview Coder
+
+| Feature                   | Vexl                   | Cluely               | Pluely     | LockedIn AI      | Final Round AI         |
+| :------------------------ | :------------------------- | :------------------- | :--------- | :--------------- | :--------------------- |
+| **Price**                 | ✅ Free (BYOK) or from $8/mo | ⚠️ $20/mo          | ✅ Free    | ❌ $55–70/mo     | ❌ $149/mo             |
+| **Ready to use, no API keys** | ✅ Free trial + Vexl plans | ✅ Yes        | ⚠️         | ✅ Yes           | ✅ Yes                 |
+| **Source license**         | Personal-use source license | ❌                   | ✅         | ❌               | ❌                     |
+| **Local data / private**  | ✅ Yes                     | ❌ Cloud servers     | ✅ Yes     | ❌ Cloud servers | ❌ Cloud servers       |
+| **Any LLM (BYOK)**        | ✅ Yes                     | ❌ Vendor-locked     | ⚠️ Limited | ❌ Vendor-locked | ❌ Vendor-locked       |
+| **Local AI (Ollama)**     | ✅ Yes                     | ❌                   | ❌         | ❌               | ❌                     |
+| **Local Whisper (On-Device)**| ✅ Yes                   | ❌                   | ❌         | ❌               | ❌                     |
+| **Real-time <500ms**      | ✅ Yes                     | ⚠️ 5–90s lag         | ✅ Yes     | ✅ ~116ms        | ⚠️ Slowest             |
+| **Dual audio channels**   | ✅ System + Mic            | ❌ Single stream     | ❌         | ❌               | ❌                     |
+| **Local RAG memory**      | ✅ SQLite + sqlite-vec     | ❌                   | ❌         | ❌               | ❌                     |
+| **Meeting history**       | ✅ Full dashboard          | ⚠️ Limited           | ❌         | ❌               | ⚠️ Limited             |
+| **Screenshot OCR**        | ✅ Yes                     | ⚠️ Limited           | ❌         | ✅ Yes           | ⚠️ Limited             |
+| **Stealth mode**          | ✅ Undetectable mode, free | ⚠️ Paid tier         | ❌         | ❌               | ❌ Visible to proctors |
+| **Process Disguise**      | ✅ Terminal, Settings, etc | ❌                   | ❌         | ❌               | ❌                     |
+| **Resume & context**      | ✅ Pro                     | ❌                   | ❌         | ✅ Yes           | ✅ Yes                 |
+| **Custom Personas/Modes** | ✅ Pro                     | ✅ Yes               | ❌         | ❌               | ⚠️ Limited             |
+| **Custom Context & Notes**| ✅ Pro                     | ❌                   | ❌         | ❌               | ❌                     |
+| **Multi-Key API Pools**   | ✅ Yes                     | ❌                   | ❌         | ❌               | ❌                     |
+| **Profile Intel Router**  | ✅ Yes                     | ❌                   | ❌         | ❌               | ❌                     |
+| **Eager Code Expansion**  | ✅ Yes                     | ❌                   | ❌         | ❌               | ❌                     |
+| **Live Follow-Up Resolver**| ✅ Yes                     | ❌                   | ❌         | ❌               | ❌                     |
+| **Real-Time Latency Trace**| ✅ Yes                    | ❌                   | ❌         | ❌               | ❌                     |
+| **Phone Mirror 2.0**      | ✅ Yes                     | ❌                   | ❌         | ❌               | ❌                     |
+| **Auto-Calendar Sync**    | ✅ Yes                     | ❌                   | ❌         | ❌               | ❌                     |
+| **Smart Task Sync**       | ✅ Yes                     | ❌                   | ❌         | ❌               | ❌                     |
+| **Speaker Diarization**   | ✅ Yes                     | ❌                   | ❌         | ❌               | ❌                     |
+| **Room Speakers (shared mic)** | ✅ Yes                | ❌                   | ❌         | ❌               | ❌                     |
+| **Notepad + Recipes**     | ✅ Yes                     | ⚠️ AI notes          | ❌         | ❌               | ❌                     |
+| **Your Own Overlay Buttons** | ✅ Plain sentences      | ❌                   | ❌         | ❌               | ❌                     |
+| **Connectors (Gmail, Slack, Notion, CRMs)** | ✅ 11 + webhooks | ⚠️ Slack, Notion | ❌   | ❌               | ❌                     |
+| **Local MCP Server**      | ✅ Yes                     | ❌                   | ❌         | ❌               | ❌                     |
+| **Hands-Free Auto Answer**| ✅ On-device decider       | ❌                   | ❌         | ❌               | ❌                     |
+| **Browser Page Capture**  | ✅ Chrome extension        | ❌                   | ❌         | ❌               | ❌                     |
+| **JD Role Insight**       | ✅ Pro                     | ❌                   | ❌         | ⚠️ Limited       | ⚠️ Limited             |
+| **9 Built-in Modes**      | ✅ Yes                     | ⚠️ Limited           | ❌         | ❌               | ⚠️ Limited             |
+| **Codex CLI Integration** | ✅ Yes                     | ❌                   | ❌         | ❌               | ❌                     |
+| **Offline SLM Mode**      | ✅ Yes                     | ❌                   | ❌         | ❌               | ❌                     |
+| **Stateful Intelligence OS** | ✅ Yes                    | ❌                   | ❌         | ❌               | ❌                     |
+| **Hindsight LTM Vector DB** | ✅ Yes                    | ❌                   | ❌         | ❌               | ❌                     |
+| **Regional STT Relay**    | ✅ Yes                     | ❌                   | ❌         | ❌               | ❌                     |
+| **Data breach history**   | ✅ None                    | ❌ 83k users exposed | ✅ None    | ✅ None          | ✅ None                |
+
+> **Legend:** ✅ Full support · ⚠️ Partial or limited · ❌ Not available
+
+---
+
+## Why Vexl wins
+
+### vs Cluely — breached 83,000 users
+
+The UI is intentionally familiar — if you've used Cluely, there's zero learning curve.
+
+Cluely's mid-2025 data breach exposed personal information, full interview transcripts, and screenshots of 83,000 users. Every word spoken during an interview was stored on their servers — and then leaked. They charge $20/month for this privilege.
+
+By default, Vexl stores your transcripts, API keys and screenshots on your local machine, and they never leave it when you use your own keys. The app reports feature-usage statistics that never contain what you say, see or type, and you can switch them off. The codebase is source-available under the Vexl Personal Use Source License v1.0 and auditable. Zero breaches. That is the only acceptable standard for a tool that listens to your interviews.
+
+Unlike Cluely's rigid interface, Vexl also gives you complete control over the AI: **Custom Persona Modes** (Tech, Sales, Recruiting) to strictly format behavior, and **Reference Files** capabilities to upload PDFs so the AI knows exactly the context of the job or meeting before it starts.
+
+Cluely also sells its screen-share invisibility as a separate, higher-priced tier. In Vexl, Undetectable mode is part of the free app.
+
+### vs LockedIn AI — $70/month for cloud lock-in
+
+LockedIn AI is the most expensive tool in the category at $55–70/month. It locks you into a single cloud LLM with no option for local inference. Every transcript and response passes through their servers.
+
+Vexl supports every major model (Gemini, GPT, Claude, Groq) via bring-your-own-key, offers 100% offline mode through Ollama, and has its own ready-to-use plans from $8/month ($80/year) for anyone who doesn't want to manage keys. Use your own keys and pay only for the tokens you use, run Llama locally for nothing, or pick a plan. No lock-in either way.
+
+### vs Final Round AI — $149/month and visible to proctors
+
+Final Round AI is the most expensive option at $149/month, optimized for pre-interview prep and mock interviews but with the slowest live latency in the category. Critically, its taskbar icon is visible to proctoring software, making it detectable during monitored interviews.
+
+Vexl delivers <500ms end-to-end latency using Rust-based native audio capture with Zero-Copy ABI Transfers. Its Undetectable mode hides the app from screen shares, the Dock and the taskbar, disguises its processes, and has been hardened release after release.
+
+### vs Pluely — lightweight but limited
+
+Pluely is a solid lightweight alternative (~10MB, Tauri-based) and it has Linux support, which Vexl does not yet offer. Credit where it is due.
+
+But Pluely is a basic overlay. It has no local RAG, no meeting history, no dual audio channels, and no dashboard. Vexl is a complete intelligence system: it remembers your past meetings via local vector search, separates system audio from your microphone, and gives you a full management dashboard with export to Markdown, JSON, and Text.
+
+### vs Interview Coder: Matching Stealth, More Features, Completely Free
+
+Interview Coder is a paid tool focused on the coding round, and process-level hiding is its selling point. Vexl disguises its process on macOS and Windows too, then adds what a whole interview needs, for free:
+
+|                                    |    Vexl    | Interview Coder |
+| :--------------------------------- | :------------: | :-------------: |
+| **Price**                          | ✅ Free (BYOK) or from $8/mo |     ❌ Paid     |
+| **Ready to use, no API keys**      | ✅ Vexl plans |       ✅        |
+| **Source license**                   | Personal-use source license |       ❌        |
+| **Works on LeetCode / HackerRank** |       ✅       |       ✅        |
+| **Screenshot + OCR analysis**      |       ✅       |       ✅        |
+| **Real-time overlay**              |       ✅       |       ✅        |
+| **Process-level disguise**         | ✅ macOS + Windows |       ✅        |
+| **Local AI / offline mode**        |   ✅ Ollama    |       ❌        |
+| **Behavioral interview support**   |       ✅       |       ❌        |
+| **System design support**          |       ✅       |       ❌        |
+| **Meeting history & RAG**          |       ✅       |       ❌        |
+| **Meeting notepad & connectors**   |       ✅       |       ❌        |
+| **Any LLM (BYOK)**                 |       ✅       |    ❌ Locked    |
+| **Data stored locally**            |       ✅       |    ❌ Cloud     |
+
+Vexl covers the full interview loop, not just the coding round: behavioral answers drawn from your résumé, system designs drawn live with Visual Answers, and notes when the call ends.
+
+### vs Parakeet AI — Memory and History vs Stateless Overlay
+
+Parakeet AI offers basic live meeting assistance but has no persistent memory, no meeting history, and no local vector search. Vexl remembers your past meetings via local RAG, lets you ask questions across all your history, and gives you a full dashboard to manage, export, and search everything. Furthermore, Vexl includes **Custom Persona Modes** allowing the AI to structure notes and behave optimally for specific flavors of conversations, instead of relying on Parakeet's one-size-fits-all model.
+
+---
+
+### Where we're not there yet
+
+- **No Linux support** — we are actively looking for maintainers to help bring Vexl to Linux
+- **No built-in mock interview mode** — Final Round AI has dedicated mock interview practice; Vexl focuses on live, real-time assistance
+
+---
+
+## Free AI Coding Interview Assistant — Undetectable on LeetCode, HackerRank & CoderPad
+
+Vexl works as a **free, undetectable AI coding interview assistant** for standard online assessments. It captures your screen, analyzes the problem, and gives you real-time hints, solutions, and explanations — all through an invisible overlay that doesn't interfere with your coding environment.
+
+**Works undetected on:**
+
+- LeetCode (including LeetCode contests)
+- HackerRank
+- CoderPad
+- Codility
+- HackerEarth
+- Karat
+- Any browser-based coding environment
+
+**How it works:**
+
+1. Screenshot the problem with a single shortcut
+2. Vexl OCRs the question and sends it to your AI: Vexl's own on a plan or the free trial, or GPT, Claude, Gemini or local Ollama with your own setup
+3. Response appears in the invisible overlay — never on screen share
+
+> ⚠️ **Important:** Vexl is not designed to bypass dedicated proctoring software like **Pearson VUE**, **ProctorU**, or **Respondus Lockdown Browser**. These run at the OS level and are a different category entirely. For standard online coding assessments without dedicated proctoring software, Vexl's stealth mode is built to stay out of sight, on a best-effort basis.
+
+---
+
+<div align="center">
+
+[![Vexl Website](https://img.shields.io/badge/Natively_Website-heynatively.com-22C55E?style=flat-square&logo=cloudflare&logoColor=white)](https://heynatively.com)
+[![Telegram Chat](https://img.shields.io/badge/Telegram_Chat-nativelyaichat-229ED9?style=flat-square&logo=telegram&logoColor=white)](https://t.me/nativelyaichat)
+[![LinkedIn Company](https://img.shields.io/badge/LinkedIn_Company-nativley--ai-0077B5?style=flat-square&logo=linkedin&logoColor=white)](https://www.linkedin.com/company/nativley-ai)
+
+<br/>
+
+[![Portfolio](https://img.shields.io/badge/Portfolio-evinjohn.vercel.app-blueviolet?style=flat-square&logo=vercel&logoColor=white)](https://evinjohn.vercel.app/)
+[![LinkedIn](https://img.shields.io/badge/LinkedIn-Connect-0077B5?style=flat-square&logo=linkedin&logoColor=white)](https://www.linkedin.com/in/evinjohn/)
+[![X](https://img.shields.io/badge/X-@evinjohnn-black?style=flat-square&logo=x&logoColor=white)](https://x.com/evinjohnn)
+[![Hire Me](https://img.shields.io/badge/Hire_Me-Contact-success?style=flat-square&logo=gmail&logoColor=white)](mailto:evin@heynatively.com?subject=Vexl%20-%20Hiring%20Inquiry)
+[![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-Support-FFDD00?style=flat-square&logo=buy-me-a-coffee&logoColor=black)](https://www.buymeacoffee.com/evinjohn)
+
+</div>
+
+---
+
+## Vexl Plans: Ready to Use, No API Keys
+
+**Install, start a meeting, done. One key covers AI, live transcription and web search.**
+
+You don't need accounts with OpenAI, Google Cloud or Deepgram, keys to paste, or models to pick. Vexl runs on its own AI and speech out of the box:
+
+1. **Try it free.** The first time you start a meeting with no AI set up, a 30-minute free trial starts on its own and the overlay tells you. No card, no key.
+2. **Pick a plan.** Monthly, yearly (two months free), or a one-time pack if you only need a few hours.
+3. **Paste one key.** It arrives by email. Paste it once in **Settings → Plans & Billing**, and AI, transcription and web search all work. Nothing else to configure.
+
+Your meetings, transcripts and notes are still stored on your device. Requests pass through Vexl's servers to the AI and speech providers, and their content is not stored ([PRIVACY.md §4.4](PRIVACY.md)). You can switch to your own keys or local models at any time.
+
+Under the hood, Vexl plans connect you to leading models:
+
+- **AI models**: Claude, OpenAI, Gemini and Groq.
+- **Real-time speech**: Soniox, ElevenLabs Scribe and Deepgram.
+
+### 4 Categories → 1 Key
+
+**Your current unbundled stack:**
+
+- **AI Intelligence (GPT/Claude/Gemini):** per-token billing and usage anxiety
+- **Lightning-Fast Inference (Groq/Llama):** strict rate limits to monitor
+- **Real-Time Transcription (Deepgram/Google STT):** separate key + quota
+- **Web Search & Research (Tavily/Perplexity):** yet another subscription
+
+**Replaced by a Vexl plan:**
+
+- **AI chat, transcription & web search** — all included
+- **One flat price.** Zero surprise bills. From $8/month, $80/year, or a one-time $5 pack.
+- **Single key.** Zero rotation. Zero configuration.
+
+### Plan Comparison
+
+| Feature                               | Standard | Pro | Max | Ultra |
+| :------------------------------------ | :------- | :-- | :-- | :---- |
+| **Monthly**                           | $8       | $15 | $25 | $35   |
+| **Yearly (two months free)**          | $80      | $150 | $250 | $350 |
+| **AI, transcription & web search**    | ✅ Yes   | ✅ Yes | ✅ Yes | ✅ Yes |
+| **Vexl Pro included**             | ❌ No    | ✅ Yes | ✅ Yes | ✅ Yes |
+| **Premium Support**                   | ❌ No    | ✅ Yes | ✅ Yes | ✅ Yes |
+| **Higher Monthly Quotas**             | ❌ No    | ✅ Yes | ✅ Yes | ✅ Yes |
+
+### One-Time Packs (no subscription)
+
+For a single interview week or a few calls. Each pack is Vexl Pro plus AI, transcription and web search, until the meeting hours or the days run out, whichever comes first.
+
+| Pack           | Price | Meeting time | Use within | Includes |
+| :------------- | :---- | :----------- | :--------- | :------- |
+| **Light pack** | $5    | 2 hours      | 7 days     | Vexl Pro + AI, transcription & web search |
+| **Heavy pack** | $10   | 5 hours      | 14 days    | Vexl Pro + AI, transcription & web search |
+
+**Don't start the long way.** Skip the 20-minute manual setup. One Vexl plan skips all of it: AI, transcription and web search are ready immediately. Yearly plans and packs are in the app under **Settings → Plans & Billing**.
+
+<p align="center">
+  <a href="https://checkout.dodopayments.com/buy/pdt_0NbFixGmD8CSeawb5qvVl">
+    <img src="https://img.shields.io/badge/Standard_Plan-Subscribe_Now-94a3b8?style=for-the-badge&logo=fastapi&logoColor=white" />
+  </a>
+  <a href="https://checkout.dodopayments.com/buy/pdt_0NcM6Aw0IWdspbsgUeCLA">
+    <img src="https://img.shields.io/badge/Pro_Plan-Subscribe_Now-8b5cf6?style=for-the-badge&logo=fastapi&logoColor=white" />
+  </a>
+  <a href="https://checkout.dodopayments.com/buy/pdt_0NcM7JElX4Af6LNVFS1Yf">
+    <img src="https://img.shields.io/badge/Max_Plan-Subscribe_Now-6366f1?style=for-the-badge&logo=fastapi&logoColor=white" />
+  </a>
+  <a href="https://checkout.dodopayments.com/buy/pdt_0NcM7rC2kAb69TFKsZnUU">
+    <img src="https://img.shields.io/badge/Ultra_Plan-Subscribe_Now-fbbf24?style=for-the-badge&logo=fastapi&logoColor=white" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://checkout.dodopayments.com/buy/pdt_0NrMWztmLVYzyt4L9SQJd">
+    <img src="https://img.shields.io/badge/Light_Pack-$5_one--time-22c55e?style=for-the-badge&logo=fastapi&logoColor=white" />
+  </a>
+  <a href="https://checkout.dodopayments.com/buy/pdt_0NrMX0EGK6xaJYhsWRIla">
+    <img src="https://img.shields.io/badge/Heavy_Pack-$10_one--time-16a34a?style=for-the-badge&logo=fastapi&logoColor=white" />
+  </a>
+</p>
+
+---
+
+## Vexl Pro
+
+While Vexl is **free for personal, educational, research, and non-commercial use**, we also offer a **Pro Edition**, **Yearly at $30** (list $39) or **Lifetime at $60** (list $79), designed specifically for power users and job seekers. Pro is also included with the Pro, Max and Ultra plans and with both packs. Purchasing a Pro license gives you an edge in the job market, all while directly supporting the continued development of Vexl.
+
+### Free vs Pro Feature Comparison
+
+| Feature                                             | Vexl Free | Vexl Pro |
+| :-------------------------------------------------- | :-----------: | :----------: |
+| **Bring Your Own Key (BYOK) Models**                |      ✅       |      ✅      |
+| **Local AI Support (Ollama)**                       |      ✅       |      ✅      |
+| **Local Whisper STT (On-Device)**                   |      ✅       |      ✅      |
+| **Real-Time Speech-to-Text (<500ms)**               |      ✅       |      ✅      |
+| **Multi-Key API Pools & Key Rotation**              |      ✅       |      ✅      |
+| **Profile Intelligence Router (v3)**                |      ✅       |      ✅      |
+| **Auto Answer (on-device decider)**                 | With transcript sharing |      ✅      |
+| **Answer Length: Smart**                            |      ✅       |      ✅      |
+| **Answer Length: Shorter & Longer**                 |      ❌       |      ✅      |
+| **Browser Companion & Page Capture (Chrome)**       |      ✅       |      ✅      |
+| **9 Built-in Modes (incl. Seminar, Call Center)**   |      ✅       |      ✅      |
+| **Skills — Upload & Manage Custom Personas**        |      ✅       |      ✅      |
+| **Meeting Notes with Follow-Up Email Draft**        |      ✅       |      ✅      |
+| **Phone Mirror 2.0**                                |      ✅       |      ✅      |
+| **Notepad with Recipes & Live Transcript**          |      ✅       |      ✅      |
+| **Your Own Overlay Buttons**                        |      ✅       |      ✅      |
+| **Connectors (Gmail, Slack, Notion, CRMs, MCP)**    |      ❌       |      ✅      |
+| **Share Notes as a Link**                           |      ✅       |      ✅      |
+| **Follow-Up Emails in Your Style**                  |      ✅       |      ✅      |
+| **Room Speakers (People Sharing One Mic)**          |      ✅       |      ✅      |
+| **Calendar Sync (Google Calendar)**                 |      ✅       |      ✅      |
+| **Visual Answers (Live Diagrams & Charts)**         |      ✅       |      ✅      |
+| **Eager Code UI Expansion**                         |      ✅       |      ✅      |
+| **Live Follow-Up Resolver**                         |      ✅       |      ✅      |
+| **Real-Time Latency Tracing**                       |      ✅       |      ✅      |
+| **Two New Meeting UI Styles (Liquid Glass/Modern)** |      ✅       |      ✅      |
+| **Live Contextual Assistant**                       |      ✅       |      ✅      |
+| **Screenshot & Slide OCR Analysis**                 |      ✅       |      ✅      |
+| **Undetectable & Stealth Modes**                    |      ✅       |      ✅      |
+| **Meeting Dashboard & Offline RAG History**         |      ✅       |      ✅      |
+| **Stateful "Intelligence OS"**                     |      ✅       |      ✅      |
+| **Hindsight Long-Term Memory (LTM)**                |      ❌       |      ✅      |
+| **Job Description (JD) & Resume Context Awareness** |      ❌       |      ✅      |
+| **Automated Company Research & Dossiers**           |      ❌       |      ✅      |
+| **Role Insight — JD Requirement Coverage Scoring**  |      ❌       |      ✅      |
+| **Live Salary & Offer Negotiation Copilot**         |      ❌       |      ✅      |
+| **Custom Persona Modes (Sales, Tech, etc.)**        |      ❌       |      ✅      |
+| **Custom Context & Notes**                          |      ❌       |      ✅      |
+| **Reference Files (PDF/DOCX/TXT upload)**           |      ❌       |      ✅      |
+| **Speaker Diarization**                             |      ❌       |      ✅      |
+| **Priority Feature Access & Support**               |      ❌       |      ✅      |
+
+<p align="center">
+  <a href="https://checkout.dodopayments.com/buy/pdt_0NbHo6EnXlNPqNcZ14OTi">
+    <img src="https://img.shields.io/badge/Lifetime_License-Unlock_Premium-facc15?style=for-the-badge&logo=fastapi&logoColor=black" />
+  </a>
+  <a href="https://checkout.dodopayments.com/buy/pdt_0NcM4QBwy0CDcPV9CXaNP">
+    <img src="https://img.shields.io/badge/Yearly_License-Unlock_Premium-black?style=for-the-badge&logo=fastapi&logoColor=white" />
+  </a>
+</p>
+
+### What's New in v3.2.0 (Latest Release)
+
+**Ready from the first minute.** A smarter Auto Answer, screenshot answers about twice as fast, Answer length, every answer on your phone, and Vexl plans by the month, the year or the hour.
+
+#### New
+
+| Feature | What it does |
+| :------ | :----------- |
+| **Smarter Auto Answer** | An on-device model decides which questions are meant for you, so Auto Answer answers those and stays quiet for the rest. Its settings moved to **Settings → Intelligence**; the switch stays in General. Part of Pro, or free when you share those meetings' transcripts to improve it. |
+| **Faster screenshot answers** | The first word of a screenshot answer arrives in about 4 seconds instead of about 10. Choose the question a screenshot asks when you type nothing in **Settings → Overlay → Screenshot question**. |
+| **Answer length** | Shorter, Smart or Longer answers, one setting in **Settings → Overlay** for every mode. Shorter and Longer are Pro. |
+| **Every answer on your phone** | Each overlay answer (buttons, Auto Answer, Direct Assist and spoken follow-ups) streams word by word to your paired phone. |
+| **Newer speech models** | Soniox v6 and ElevenLabs Scribe v3 with your own key, and Nepali in the language picker where the provider supports it. |
+| **Plans by the month, the year or the hour** | Vexl plans can be paid yearly (two months free), and one-time Light ($5, 2 hours within 2 days) and Heavy ($10, 5 hours within 5 days) packs include Pro while AI and transcription both use Vexl API. Plans & Billing has an Hourly, Monthly and Yearly switch. |
+| **Lost your key?** | "Bought a key but no email?" sends your key again, from the activation card in Plans & Billing. |
+
+#### Improved
+
+- **Auto Answer** waits for announced lists and scenarios, answers back-to-back questions in one answer, and never answers a bare transition.
+- **Live answers** follow the Real-time prompt, skills and Cue Cards on every path, show the source badge their evidence earns, and read a follow-up against the previous answer.
+- **Speed.** The answer path warms up when the meeting starts, small talk gets no early answer, and more of each prompt is reused from the cache.
+- **Screen memory.** Screenshots are remembered in typed chat, What to answer, Code hint, Brainstorm, your own buttons and phone questions. Keep overlay size (Settings → General → Advanced, on by default) holds the overlay's size between answers.
+- **Search.** Questions you hear also search your files with the on-device embedder.
+- **Banners and cards.** One full-window card per launch, calmer meeting banners, and the auto-stop warning shows above the rest.
+- **Calendar.** Reminders refresh themselves and fire only when they should, with one offer per call.
+- **Packs.** Vexl says when a pack has ended, and the meeting resumes after a top-up.
+- **Open at login** is on by default for fresh installs.
+- **Look.** A lavender accent with periwinkle switches, every Settings title in Inter Semibold, and darker Settings cards in dark mode.
+
+#### Fixed
+
+- **Overlay** keeps your place when an answer you didn't ask for arrives (#723).
+- **Coding questions.** "Show it in python" keeps the right problem, and "Java 3" is no longer read as a language rule (#737–#740).
+- **System audio** restarts after a failed start (#729). On Windows, capture falls back to the communications output when loopback can't use the default device.
+- **Speech.** Speaker sound leaking into the microphone no longer counts as you, there is no silent Google fallback when your chosen provider has no key, and Vexl speech keeps the sentence spoken just before Stop.
+- **Local speech models** switch without a restart, and a local model's rewritten partials no longer stay on the transcript bar.
+- **Timeouts.** Long Vexl answers get 30 seconds instead of stopping at 8, and a failed provider chain says the providers failed instead of "none set up".
+- **Typed questions** sent while an answer streams are sent instead of ignored, and the screenshot question field keeps its spaces.
+
+#### Platform
+
+- Auto Answer's on-device model is downloaded in **Settings → Intelligence**, not shipped in the installer.
+- Electron 43.7.7 and Node 22.13 or later, unchanged from 3.1.0.
+
+> 📄 **[Read the full v3.2.0 release notes →](docs/releases/v3.2.0.md)** · [v3.1.0 release notes](docs/releases/v3.1.0.md) · [v3.0.0 release notes](docs/releases/v3.0.0.md)
+
+## Table of Contents
+
+- [The free personal-use Cluely clone](#the-free-for-personal-use-source-available-cluely-clone)
+- [What Users Are Saying](#what-users-are-saying)
+- [Why Vexl?](#why-natively)
+- [4 things to know](#4-things-you-should-know-before-choosing-an-interview-ai)
+- [Why Vexl leads in 3.2](#the-stealthiest-free-interview-copilot-why-natively-leads-in-32)
+- [Demo](#demo)
+- [Full comparison](#full-comparison-natively-vs-cluely-vs-final-round-ai-vs-lockedin-ai-vs-interview-coder)
+- [Why Vexl wins](#why-natively-wins)
+- [AI Coding Assistant](#free-ai-coding-interview-assistant-undetectable-on-leetcode-hackerrank--coderpad)
+- [Vexl Plans (no API keys)](#natively-plans-ready-to-use-no-api-keys)
+- [Vexl Pro](#natively-pro)
+- [What's New in v3.2.0](#whats-new-in-v320-latest-release)
+- [Privacy & Security](#privacy--security-core-design-principle)
+- [Get started in a minute](#get-started-in-a-minute)
+- [Installation](#installation-developers--contributors)
+- [AI Providers](#ai-providers)
+- [Key Features](#key-features)
+- [Meeting Intelligence Dashboard](#meeting-intelligence-dashboard)
+- [Roadmap](#roadmap)
+- [Use Cases](#use-cases)
+- [Technical Details](#technical-details)
+- [Known Limitations](#known-limitations)
+- [Responsible Use](#responsible-use)
+- [Contributing](#contributing)
+- [License](#license)
+- [FAQ](#faq)
+- [Alternatives Vexl replaces](#alternatives-natively-replaces)
+- [Star History](#star-history)
+
+---
+
+## What Is Vexl?
+
+**Vexl** is a **desktop AI assistant for live situations**:
+
+- Meetings
+- Interviews
+- Presentations
+- Classes
+- Professional conversations
+
+It provides:
+
+- Live answers
+- Rolling conversational context
+- Screenshot and document understanding
+- Real-time speech-to-text
+- Instant suggestions for what to say next
+
+All while remaining **invisible, fast, and privacy-first**.
+
+It works the moment you install it, on a free trial and then a Vexl plan, with nothing to set up. Or bring your own keys and local models, free for personal use.
+
+---
+
+## Privacy & Security (Core Design Principle)
+
+- Source-available under the Vexl Personal Use Source License v1.0
+- Meetings, transcripts, notes and screenshots stored on your device
+- Two ways to run the AI:
+  - **A Vexl plan or the free trial:** requests pass through Vexl's servers to the AI and speech providers, and their content is not stored
+  - **Your own keys or local models:** requests go straight from your device to the provider you chose, or never leave it with Ollama and on-device speech
+- Feature-usage statistics that never contain what you say, see or type, with a switch to turn them off (see [PRIVACY.md](PRIVACY.md))
+- No hidden uploads
+
+You explicitly control:
+
+- What runs locally
+- What uses cloud AI
+- Which providers are enabled
+
+---
+
+## Get Started in a Minute
+
+1. **Download** Vexl for [macOS or Windows](https://github.com/Natively-AI-assistant/natively-cluely-ai-assistant/releases/latest), or on macOS run `brew install --cask Natively-AI-assistant/tap/natively`.
+2. **Start a meeting.** With no AI set up, a 30-minute free trial starts on its own, with Vexl's AI and transcription. No keys, no card.
+3. **Keep going** with a [Vexl plan or pack](#natively-plans-ready-to-use-no-api-keys) by pasting the key you get by email in **Settings → Plans & Billing**, or add your own keys or a local model in **Settings → AI Providers**.
+
+The steps below are only for building Vexl from source.
+
+---
+
+## Installation (Developers & Contributors)
+
+> [!NOTE]
+> **macOS Users (Both Apple Silicon & Intel Macs supported):**
+>
+> 1.  **"Unidentified Developer"**: If you see this, Right-click the app > Select **Open** > Click **Open**.
+> 2.  **"App is Damaged"**: If you see this, run the command in Terminal based on your download:
+>
+>     **For .zip downloads:**
+>
+>     ```bash
+>     xattr -cr /Applications/Vexl.app
+>     ```
+>
+>     **For .dmg downloads:**
+>     1. Open Terminal and run:
+>        ```bash
+>        xattr -cr ~/Downloads/Natively-2.0.2-arm64.dmg # Or your specific filename
+>        ```
+>     2. Install the natively.dmg
+>     3. Open Terminal and run: `xattr -cr /Applications/Vexl.app`
+
+### Prerequisites
+
+- Node.js (v22.13+ required)
+- Git
+- Rust (required for native audio capture)
+- Xcode 26+ with the macOS 26 SDK (required only to build the Apple Speech helper or package Vexl for macOS)
+
+### AI Credentials & Speech Providers
+
+**No keys needed to start.** The free trial and [Vexl plans](#natively-plans-ready-to-use-no-api-keys) include AI and transcription, with nothing to configure.
+
+**Prefer your own?** Vexl is 100% free for personal use with your own keys. Connect **any** speech provider and **any** LLM. No subscriptions, no markups, no hidden fees. Your keys are stored locally.
+
+### Speech-to-Text Providers
+
+- **Vexl** (No API Key) - _Included with the free trial and Vexl plans_
+- **Apple Speech** (No API Key) - _On-device transcription on macOS 26+_
+- **Local models** (No API Key) - _Whisper, Moonshine and Parakeet on your device, including Parakeet TDT for 25 languages and Parakeet v2 for English, which runs on the Neural Engine on Apple Silicon Macs with macOS 14+_
+- **Soniox** (API Key) - _Ultra-fast, highly accurate streaming STT on stt-rt-v6 (recommended)_
+- **NVIDIA Riva / NIM** (API Key) - _Nine streaming models, including multilingual Nemotron and Parakeet_
+- **Qwen** (API Key) - _Realtime streaming speech recognition_
+- **Google Cloud Speech-to-Text** (Service Account)
+- **Groq** (API Key)
+- **OpenAI Whisper** (API Key)
+- **Deepgram** (API Key)
+- **ElevenLabs** (API Key) - _Scribe v3_
+- **Azure Speech Services** (API Key + Region)
+- **IBM Watson** (API Key + Region)
+
+Apple Speech requires a Mac running macOS 26 or later. Select **Apple Speech** in Audio settings and choose a recognition language. On first use, macOS may download the corresponding speech asset from Apple; the initial startup can therefore take longer and requires a network connection. Once the asset is installed, transcription runs on the device. Language availability is determined by macOS.
+
+### AI Engine Support
+
+Use Vexl's own AI with no setup, or connect **any** leading model or local inference engine with your own key.
+
+| Provider                     | Best For                                                    |
+| :--------------------------- | :---------------------------------------------------------- |
+| **Vexl AI**              | No key to set up: included with the free trial and plans.   |
+| **Gemini 3.1 / 3.8 Series**  | Recommended (and the default): 2M-token context & low cost. |
+| **OpenAI (GPT-5.4 & o3)**    | High reasoning capabilities.                                |
+| **Anthropic (Claude 4.6)**   | Coding & complex nuanced tasks.                             |
+| **Groq (Qwen 3.8/Scout 4)**  | Insane speed (near-instant answers) & screenshot analysis.  |
+| **NVIDIA NIM**               | NVIDIA-hosted open models, plus Riva streaming speech.      |
+| **LiteLLM Gateway**          | Route through your own proxy with a built-in model picker.  |
+| **Google Antigravity**       | Sign in with your Google account instead of pasting a key.  |
+| **OpenRouter / Sidrune**     | Hosted gateways to many models.                             |
+| **9Router / AgentRouter**    | More gateways, alongside LiteLLM.                           |
+| **Ollama / LocalAI**         | 100% Offline & Private (No API keys needed).                |
+| **OpenAI-Compatible**        | Connect to _any_ custom endpoint (vLLM, LM Studio, etc.)    |
+
+> **Note:** With a Vexl plan or the free trial you need no speech provider at all. With your own setup you only need ONE. Use **Apple Speech** for on-device transcription on macOS 26+, or **Google STT**, **Groq**, or **Deepgram** for fast cloud transcription.
+
+---
+
+#### To Use Google Speech-to-Text (Optional)
+
+Your credentials:
+
+- Never leave your machine
+- Are not logged, proxied, or stored remotely
+- Are used only locally by the app
+
+What You Need:
+
+- Google Cloud account
+- Billing enabled
+- Speech-to-Text API enabled
+- Service Account JSON key
+
+Setup Summary:
+
+1. Create or select a Google Cloud project
+2. Enable Speech-to-Text API
+3. Create a Service Account
+4. Assign role: `roles/speech.client`
+5. Generate and download a JSON key
+6. Point Vexl to the JSON file in settings
+
+---
+
+## Development Setup
+
+### Clone the Repository
+
+```bash
+git clone https://github.com/Natively-AI-assistant/natively-cluely-ai-assistant.git
+cd natively-cluely-ai-assistant
+```
+
+### Install Dependencies (Quick start)
+
+```bash
+npm run setup      # Node >= 22.13 check -> npm ci -> preflight doctor. Same command on Windows 10/11 and macOS.
+npm run preflight  # re-run the doctor any time; add `-- --json` for a machine-readable report
+```
+
+`npm run setup` takes a few minutes on a clean machine (native modules compile and ~150 MB of local models download). If it fails it prints the platform-specific fix: Xcode Command Line Tools on macOS, Visual Studio Build Tools (C++ workload) on Windows, or a network/proxy hint.
+
+The preflight doctor launches Electron headless (no window, never triggers a permission prompt) and reports, with remediation for your OS only: macOS Screen Recording / Microphone / Accessibility and Keychain; Windows 10 vs 11 build (capture-exclusion needs build 19041+), mixed-DPI displays, GPU status, DPAPI; and whether `sharp` and the native modules load under Electron. With provider keys in your environment it also makes one minimal request per key (`--validate-api-keys`, on by default in `npm run preflight`); a rejected key (401/403) blocks, a rate limit, outage or no network only warns, and keys are never printed. Keys saved inside the app can't be read from outside it, so validate those in **Settings → AI Providers**. After granting macOS Screen Recording, restart the app.
+
+### Build Native Audio Module (Rust)
+
+```bash
+npm run build:native
+```
+
+### Build Apple Speech Helper (macOS Only)
+
+Regular development and non-macOS builds do not require the helper. To use Apple Speech while developing on macOS, build it explicitly for the current target architecture:
+
+```bash
+npm run build:apple-speech -- --arch arm64
+```
+
+Use `x64` for Intel or `universal` to combine both architectures. This command requires Xcode 26+ with the macOS 26 SDK. Production macOS packaging builds the matching helper automatically.
+
+### Environment Variables
+
+Create a `.env` file:
+
+```env
+# Cloud AI
+GEMINI_API_KEY=your_key
+GROQ_API_KEY=your_key
+OPENAI_API_KEY=your_key
+CLAUDE_API_KEY=your_key
+GOOGLE_APPLICATION_CREDENTIALS=/absolute/path/to/service-account.json
+
+# Speech Providers (Optional - only one needed)
+DEEPGRAM_API_KEY=your_key
+ELEVENLABS_API_KEY=your_key
+AZURE_SPEECH_KEY=your_key
+AZURE_SPEECH_REGION=eastus
+IBM_WATSON_API_KEY=your_key
+IBM_WATSON_REGION=us-south
+
+# Local AI (Ollama)
+USE_OLLAMA=true
+OLLAMA_MODEL=llama3.2
+OLLAMA_URL=http://localhost:11434
+
+# Default Model Configuration
+DEFAULT_MODEL=gemini-3.1-flash-lite-preview
+```
+
+### Run (Development)
+
+```bash
+npm start
+```
+
+### Build (Production)
+
+```bash
+npm run dist
+```
+
+This runs: Vite build → TypeScript compile → native module build → electron-builder
+
+---
+
+### AI Providers
+
+- **Custom (BYO Endpoint):** Paste any cURL command to use OpenRouter, DeepSeek, or private endpoints.
+- **Ollama (Local):** Zero-setup detection of local models (Llama 3, Mistral, Gemma).
+- **Dynamic Model Selection:** Preferred models (OpenAI, Anthropic, Google) now automatically appear across the app.
+- **NVIDIA NIM:** NVIDIA-hosted models for both text and streaming speech-to-text.
+- **LiteLLM:** Point Vexl at your own gateway, with a model picker and configurable default.
+- **Google Gemini:** First-class support for the Gemini 3.1 and 3.8 series, the default models.
+- **OpenAI:** GPT-5.4 and o3 series support with optimized system prompts.
+- **Anthropic:** Claude 4.6 series support with corrected max_tokens.
+- **Groq:** Ultra-fast text inference with Qwen 3.8, and screenshot analysis using Llama 4 Scout.
+- **Google Antigravity:** Sign in with your Google account to use Gemini models without an API key.
+- **Gateways:** OpenRouter, Sidrune (formerly Fluxion), 9Router and AgentRouter are supported as providers.
+- **Codex:** Uses your `codex login` session, with GPT-6 Astra and GPT-5.6 Sol as built-in models.
+- **Background Model:** A second, faster model for Auto Answer, quick decisions and Fast Response Mode.
+- **Provider fallback:** When your model fails or stalls, Vexl retries it, moves to your next provider, and tells you which one answered.
+- **Reads images:** An Auto, On or Off setting per model decides which ones receive screenshots.
+
+---
+
+## Key Features
+
+### Invisible Desktop Assistant
+
+- Always-on-top translucent overlay
+- Instantly hide/show with shortcuts
+- Restoring with Toggle Visibility (`Cmd+B` / `Ctrl+B` by default) brings Vexl to the display under the mouse pointer. It centers when changing displays and keeps its previous position on the same display, adjusting the window to fit the usable area. Screenshot and automatic restores keep their existing placement.
+- Works across all applications
+
+### Real-time Interview Copilot & Coding Help
+
+- Real-time speech-to-text (**<500ms latency**)
+- **Fast Response Mode**: Quicker text responses from your Background Model, or from the fastest available provider.
+- **Answer Length**: Shorter, Smart or Longer answers, one setting in **Settings → Overlay** for every mode (Shorter and Longer are Pro).
+- **Multilingual Support**: Choose from various response languages, and set speech recognition matching specific accents and dialects.
+- **Anti-Chatbot / Human Persona System**: Refined system prompts and negative constraints ensure responses are concise, conversational, and indistinguishable from a real candidate (no robotic preambles or lectures).
+- Context-aware Memory (RAG) for Past Meetings
+- Instant answers as questions are asked
+- **Interim/Final Bridging**: Manual transcript finalization and interim bridging during recordings for higher accuracy.
+- **Smart Recap & Summaries**: Instant meeting minutes and executive summaries.
+- **TinyPrompts™ Engine**: Specialized prompt architecture for local SLMs (4B-8B params), ensuring instruction following and reasoning parity with cloud models on local hardware.
+- **Dynamic Note Templates**: AI automatically generates structured meeting notes based on your active persona mode (e.g., Tech Interview follow-ups vs Sales action items).
+
+### Auto Answer — Hands-Free Responses
+
+Vexl can answer without being asked. When the other person finishes a question, an on-device model (new in 3.2) and an AI judge decide whether it is genuinely a question aimed at you, and Vexl either answers it or stays silent.
+
+- **No prompt, no button.** Nothing to dismiss and nothing to click; the answer is simply there.
+- **Knows when to stay quiet.** Rhetorical asides, questions aimed at someone else, and restatements of something already answered are ignored.
+- **Waits for the whole question.** Announced lists and scenarios are heard out, and back-to-back questions get one answer that covers both.
+- **Speaker-aware.** It reads speaker labels and splits the conversation by voice, so your own thinking-out-loud doesn't trigger an answer.
+- **Off by default.** Turn it on in **Settings → General**; its model and sharing settings are in **Settings → Intelligence**.
+- **Pro, or free with sharing.** Auto Answer is part of Vexl Pro. Without Pro you can use it by sharing the transcripts of the meetings where it runs, scrubbed of emails, links and numbers on your device, to help it learn.
+
+### Visual Answers: Diagrams and Charts in the Answer
+
+Ask for a picture and the answer draws one, live.
+
+- **System designs, flows and timelines**, drawn while the answer is written
+- **Charts from numbers**, and "show the chart as a table" turns one back into a table
+- **Drawings for every mode:** flowcharts, sequence diagrams, ER diagrams, state machines, swimlanes and trees
+- **"Draw what we discussed"** reads the last ten minutes of the meeting transcript
+- **Five languages:** requests are understood in English, Spanish, Russian, Chinese and Japanese
+
+### Browser Companion — Capture What You're Reading
+
+A Chrome extension that hands the page you're on to Vexl.
+
+- **⌘/Ctrl+Y** pulls the current page into your next answer — job descriptions, coding problems, documentation, dashboards
+- **One-click permissions** for every site, instead of approving them one at a time
+- **Automatic context** recognises coding pages, job descriptions and developer docs and captures them without being asked
+- **Secrets are stripped** from captured page content before it ever reaches a model
+- Falls back to a screenshot, with a visible notice, when a page can't be read
+
+### Instant Screen & Slide Analysis (OCR) — AI Coding Interview Assistant
+
+- Works on **LeetCode, HackerRank, CoderPad, Codility, HackerEarth** and any browser-based coding environment
+- Capture a coding problem with one shortcut — get a full solution, explanation, and complexity analysis instantly
+- **Eager Code Expansion**: Overlay dynamically resizes to accommodate incoming code blocks *before* React mounts the markdown code rows, preventing visual layout jumps.
+- **Hardware-Accelerated Transitions**: Polished, custom cubic-bezier tweens handle UI growth smoothly, preserving candidate stealth and presentation quality.
+- Invisible overlay never appears on screen share or recordings
+- Multiple screenshot support for multi-part problems
+- **About twice as fast in 3.2:** the first word of a screenshot answer arrives in about 4 seconds instead of about 10
+- **Your screenshot question:** choose what a screenshot asks when you type nothing, in **Settings → Overlay**
+- **Screen memory everywhere:** screenshots are remembered in typed chat, What to answer, Code hint, Brainstorm, your own buttons and phone questions
+- **Reads images:** each model has an Auto, On or Off setting for screenshots, and your selected model reads your screenshot first when it can
+- Smart fallback to another vision model if the first one fails
+
+### Premium Profile Intelligence
+
+- **Profile Intelligence Router (v3)**: Categorizes each question into a domain (Coding, System Design, Behavioral, Negotiation) and picks its source deliberately — your résumé, an uploaded document, the live conversation, or general knowledge — rather than blending them.
+- **Role Insight**: Paste a job description and see every requirement extracted, assessed against your profile, and scored for coverage before the interview starts.
+- **Answer-Type Constraints & Follow-Up Resolver**: Contextually tracks conversations to answer subsequent queries, and enforces precise layout constraints (such as short, conversational, bulleted, or code-only responses).
+- **Custom Persona Modes**: Seamlessly switch between built-in personas (Technical Interview, Sales, Recruiting) or create your own custom modes tailored to any conversation.
+- **Reference Files & Custom Context**: Upload PDFs, DOCX files, or type custom instructions to give the AI real-time context on your specific situation.
+- **Job Description & Resume Context**: Vexl understands your background and the role you're applying for to provide highly tailored, context-aware answers.
+- **Company Research**: Get instant intelligence and dossiers on the company you are interviewing with.
+- **Negotiation Assistance**: Real-time guidance and strategy during offer and salary negotiations.
+- **Evidence Validator & Live Deadlines**: Real-time validation of factual claims and interactive deadline alert tracker during live assessments.
+- **PI Latency Tracer**: Built-in granular latency profiling mapping exact time spent during the routing and LLM inference loop.
+
+### Skills — Custom AI Personas
+
+Create local `SKILL.md` files to give the AI specialized instructions for any task. Skills are invoked directly from the overlay chat:
+
+- Type `/` or `$` to open a live skill picker — filtered autocomplete with arrow-key navigation, just like Claude Code's slash commands
+- Or type `/skill-name` directly to activate a skill inline
+- Built-in: **Humanize AI Text** — strips AI writing patterns and makes output sound human
+- **Upload from the app:** drop in a `SKILL.md` file or a whole skill folder and preview what it does before it installs — no manual file copying
+- **Delete from the app:** remove any skill you installed, straight from the same panel
+- Or add one by hand: a `SKILL.md` with YAML frontmatter `name:` and `description:` in `~/Library/Application Support/natively/skills/<folder>/`
+
+### Contextual Actions
+
+- What should I answer?
+- Shorten response
+- Recap conversation
+- Suggest follow-up questions
+- Manual or voice-triggered prompts
+- **Your own buttons:** describe a button in plain sentences (what it does, what to read, how the answer looks) and Vexl turns it into an overlay action. Up to four of your own, and you pick the five buttons the overlay shows, in **Settings → Overlay**.
+- **Images:** paste or drop an image into the overlay, and screenshots and page captures stay in context across hotkeys, quick actions and typed chat.
+
+### Seamless Integrations & Sync
+
+- **Phone Mirror 2.0:** Follow the meeting from your phone, with the live transcript, every overlay answer (Auto Answer, Direct Assist and your buttons included) streaming in word by word, and photos sent back to the desktop. Set it up in **Settings → Companion**.
+- **Calendar Sync:** Connect Google Calendar and each meeting is linked to its event, notes name the people who spoke, and a follow-up email is drafted when you ask.
+- **Connectors (Pro):** Send notes to Gmail, Slack, Notion, Zapier, webhooks, HubSpot, Salesforce, Attio, Affinity and Pipedrive, with browser sign-in and auto-send rules. A local MCP server and API let your own tools read your meetings. Notes go from your computer to the service, never through our servers. In **Settings → Connectors**. Connectors are part of Vexl Pro (the free trial includes them). Their code lives in this repo, not the premium module, so you can read it, report issues and send pull requests for any connector.
+- **Share Notes as a Link:** Send anyone a link to a meeting's notes and transcript, from the meeting's Share menu.
+- **Knows Your Meeting App:** Reads Zoom and Teams for the meeting ID, the people on the call and whether you are muted, and follows the microphone the meeting app uses.
+- **Live Model Catalogue:** Each provider's model list is fetched live, so new models show up without an app update.
+- **Smart Task Export:** Send extracted action items directly to Jira, Linear, or Asana.
+- **Speaker Diarization:** Real-time speaker identification tags individual speakers by name automatically.
+- **Room Speakers:** People sharing one microphone are told apart in the transcript and notes, on Vexl, Deepgram and Soniox speech.
+- **Codex CLI:** Execute terminal tasks, manage workspace files, and run sandboxed code via native Codex integration.
+
+### Dual-Channel Audio Intelligence
+
+Vexl understands that _listening_ to a meeting and _talking_ to an AI are different tasks. We treat them separately:
+
+- **System Audio (The Meeting):** Captures high-fidelity audio directly from your OS (fully supported on both macOS and Windows). It "hears" what your colleagues are saying without interference from your room noise.
+- **Sample Rate Auto-Detection**: Dynamically detects and syncs true hardware sample rates (e.g., automatically handling 48kHz audio interfaces or external microphones without distortion or downsampling artifacts).
+- **Two-Stage Silence Processing**: Combines adaptive RMS thresholds with **WebRTC Machine Learning VAD** to reject typing and fan noise.
+- **Microphone Input (Your Voice):** A dedicated channel for your voice commands and dictation. Toggle it instantly to ask Vexl a private question without muting your meeting software.
+- **Apple Speech (macOS 26+):** Processes both channels through Apple's on-device speech framework, with automatic sample-rate conversion and no speech API key.
+
+### Spotlight Search & Customization
+
+- Global activation shortcut (`Cmd+K` / `Ctrl+K`)
+- **Custom Key Bindings**: Customize global shortcuts for easier control.
+- Instant answer overlay
+- Upcoming meeting readiness
+
+### Local RAG & Long-Term Memory
+
+- **Full Offline RAG:** With a local embedding model, all vector embeddings and retrieval happen on your device (SQLite + `sqlite-vec`).
+- **Embeddings and Rerankers:** Pick Gemini, OpenAI, Voyage AI or Jina AI, or stay on local models. In **Settings → Retrieval**.
+- **Semantic Search:** innovative "Smart Scope" detects if you are asking about the current meeting or a past one.
+- **Sliding-Window RAG**: 50-token semantic overlap to prevent context loss across chunk boundaries.
+- **Epoch Summarization**: Smarter transcript memory management instead of hard truncation — no more losing early meeting context.
+- **Global Knowledge:** Ask questions across _all_ your past meetings ("What did we decide about the API last month?").
+- **Automatic Indexing:** Meetings are automatically chunked, embedded, and indexed in the background.
+
+### Advanced Privacy & Stealth
+
+- **Undetectable Mode:** Instantly hide from dock/taskbar with visually locked selector to prevent state mismatches.
+- **Cross-Window State Sync**: Real-time state synchronization across Settings, Launcher, and Overlay windows.
+- **Process Disguise (Masquerading):** Instantly change the app to look like Terminal, System Settings, Activity Monitor, or other harmless utilities to completely evade detection during screen sharing.
+- **Security Hardening**: API keys are scrubbed from memory on app quit and credentials manager overwrites key data before disposal.
+- **API Rate Limiting**: Token-bucket algorithm (burst/refill) to prevent 429 errors on free-tier providers.
+- **Stored on Your Machine:** Meetings, transcripts, notes and screenshots live in a local database, whichever AI you use.
+
+---
+
+## Meeting Intelligence Dashboard
+
+Vexl includes a powerful, local-first meeting management system to review, search, and manage your entire conversation history.
+
+![Dashboard Preview](assets/dashboard-preview.png)
+
+- **Notepad:** Type your own notes during the meeting with a live transcript beside them. Recipes such as "What did I miss", "Write tldr" and "List my todos" run from a chip or from "/" in Ask, and Ask reads the whole meeting once it ends.
+- **Meeting Archives:** Access full transcripts of every past meeting, searchable by keywords or dates.
+- **Adaptive Meeting Notes:** Summaries shaped by the mode you were in, titled from the finished summary rather than the first line of the transcript, and scaled in length to the meeting.
+- **Follow-Ups in Your Style:** A button in the meeting header opens a compose sheet, and the follow-up email is written in your tone when you click, for older meetings too. Set the style per mode in Modes Manager.
+- **Share as a Link:** Copy, File and Link sit in one Share menu, and Link copies a shareable page of the notes and transcript at once.
+- **Editable Speaker Labels:** Rename speakers once and have it apply across the transcript and notes.
+- **Smart Export:** One-click export of transcripts and AI summaries to **Markdown, JSON, or Text**—perfect for pasting into Notion, Obsidian, or Slack.
+- **Usage Statistics:** Track your token usage and API costs in real-time. Know exactly how much you are spending on Gemini, OpenAI, or Claude.
+- **Audio Separation:** Distinct controls for **System Audio** (what they say) vs. **Microphone** (what you dictate).
+- **Session Management:** Rename, organize, or delete past sessions to keep your workspace clean.
+
+---
+
+## Roadmap
+
+```mermaid
+timeline
+    title Vexl Product Roadmap
+    section Recently Completed
+        Personas : ✅ 9 Built-in Modes & Templates
+        Auto Answer : ✅ Hands-Free Answering (Beta)
+        Browser : ✅ Chrome Companion Extension
+        Notes : ✅ Rebuilt Meeting Notes
+        Trial : ✅ 30-Minute Free Trial, No Keys
+        Plans : ✅ Vexl Plans, Yearly & Packs
+        Decider : ✅ On-Device Auto Answer Model
+        Length : ✅ Answer Length
+        Visual Answers : ✅ Live Diagrams & Charts
+        Phone : ✅ Phone Mirror 2.0
+        Calendar : ✅ Calendar Sync
+        Notepad : ✅ Notepad with Recipes
+        Buttons : ✅ Your Own Overlay Buttons
+        Connectors : ✅ Connectors and MCP Server
+        Sharing : ✅ Share Notes as a Link
+    section Short-term (1-3 mos)
+        Tokens : Integration POC
+    section Medium-term (3-6 mos)
+        Personas : Persona library expansion
+        System Design : Advanced diagram types
+        Tokens : Community features
+        Platform : Mobile app development
+    section Long-term (6+ mos)
+        Collaboration : Collaborative features
+        Ecosystem : Plugin ecosystem
+        Platform : Multi-language support
+```
+
+<div align="center">
+  <em>For detailed feature descriptions, see our full <a href="ROADMAP.md">ROADMAP.md</a>.</em>
+</div>
+
+---
+
+## Use Cases
+
+### Academic & Learning
+
+- **Live Assistance:** Get explanations for complex lecture topics in real-time.
+- **Translation:** Instant language translation during international classes.
+- **Problem Solving:** Immediate help with coding or mathematical problems.
+
+### Professional Meetings
+
+- **Interview Support:** Context-aware prompts to help you navigate technical questions.
+- **Sales & Client Calls:** Real-time clarification of technical specs or previous discussion points.
+- **Meeting Summaries:** Automatically extract action items and core decisions.
+
+### Development & Technical Work
+
+- **Code Insight:** Explain unfamiliar blocks of code or logic on your screen.
+- **Debugging:** Context-aware assistance for resolving logs or terminal errors.
+- **Architecture:** Guidance on system design and integration patterns.
+
+---
+
+## Architecture Overview
+
+Vexl processes audio, screen context, and user input locally, maintains a rolling context window, and sends only the required prompt data to the selected AI provider: local, a cloud provider with your key, or Vexl's own AI on a plan.
+
+No raw audio, screenshots, or transcripts are stored or transmitted unless explicitly enabled by the user.
+
+---
+
+## Technical Details
+
+### Tech Stack
+
+- **React 19, Vite 7, TypeScript 7, TailwindCSS**
+- **Electron 43**
+- **Rust** (native audio with **Zero-Copy ABI Transfers** via `napi::Buffer` — enabling continuous audio capture without V8 garbage collection pressure, achieving significantly lower latency and CPU usage than typical Electron-based competitors)
+- **Swift** (Apple's on-device speech framework on macOS 26+)
+- **SQLite** (local storage with `sqlite-vec`)
+
+### Supported Models
+
+- **Gemini 3.1 / 3.8 Series** (default: Gemini 3.1 Flash Lite and Gemini 3.8 Flash)
+- **OpenAI** (GPT-5.4, o3 series)
+- **Claude** (4.6 series — full catalogue)
+- **NVIDIA NIM** (text and streaming speech)
+- **Ollama** (Llama, Mistral, CodeLlama)
+- **Groq** (Qwen 3.8 for text, Llama 4 Scout for OCR)
+- **LiteLLM** (any model behind your own gateway)
+- **Google Antigravity** (sign in with Google)
+- **OpenRouter, Sidrune, 9Router, AgentRouter** (gateways)
+- **Codex** (GPT-5.6 Luna by default, GPT-6 Astra, GPT-5.6 Sol)
+- **Live catalogue:** each provider's newest models appear in the picker without an app update
+
+### System Requirements
+
+- **Minimum:** 4GB RAM
+- **Recommended:** 8GB+ RAM
+- **Optimal:** 16GB+ RAM for local AI
+- **Apple Speech:** A Mac that supports and runs macOS 26 or later; available recognition languages depend on Apple's downloadable speech assets
+
+---
+
+## Responsible Use
+
+Vexl is intended for:
+
+- Learning
+- Productivity
+- Accessibility
+- Professional assistance
+
+Users are responsible for complying with:
+
+- Workplace policies
+- Academic rules
+- Local laws and regulations
+
+This project does not encourage misuse or deception.
+
+---
+
+## Known Limitations
+
+- Linux support is limited and actively looking for maintainers
+- No built-in mock interview mode (focus is on live, real-time assistance)
+
+---
+
+## Contributing
+
+Contributions are welcome! Please see our [CONTRIBUTING.md](CONTRIBUTING.md) for full guidelines on how to get started.
+
+- Bug fixes
+- Feature improvements
+- Documentation
+- UI/UX enhancements
+- New AI integrations
+
+Quality pull requests will be reviewed and merged.
+
+### Maintainers
+
+| Maintainer                                 | Role          | Support                                                                                                                                                                     |
+| ------------------------------------------ | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [@evinjohnn](https://github.com/evinjohnn) | macOS Build   | [![Buy Me a Coffee](https://img.shields.io/badge/-buy_me_a_coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://www.buymeacoffee.com/evinjohnn) |
+| [@razllivan](https://github.com/razllivan) | Windows Build | [![Buy Me a Coffee](https://img.shields.io/badge/-buy_me_a_coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://app.lava.top/razllivan)         |
+
+---
+
+## License
+
+Licensed under the [Vexl Personal Use Source License v1.0](LICENSE).
+
+### License Notice
+
+Vexl is source-available, not open-source.
+
+You are allowed to view, fork, modify, and run this code for personal, educational, research, and non-commercial use.
+
+You are not allowed to use this codebase, forks, modified versions, or substantially similar derivative works for SaaS, resale, paid tools, subscriptions, client work, commercial products, startup products, agency work, or any other profit-oriented use without written permission from Vexl AI Private Limited.
+
+Public forks must clearly state that they are based on Vexl, originally developed by Vexl AI Private Limited.
+
+Commercial license requests: sales@heynatively.com · https://heynatively.com
+
+> **Note:** This project is available for sponsorships, ads, or partnerships – perfect for companies in the AI, productivity, or developer tools space.
+
+---
+
+**Star this repo if Vexl helps you succeed in meetings, interviews, or presentations!**
+
+---
+
+## FAQ
+
+#### Is Vexl really free?
+
+Yes for personal, educational, research, and non-commercial use. Vexl is source-available under a personal-use source license. Bring your own API keys (Gemini, OpenAI, Anthropic, etc.) and pay only for what you use, or use it **100% free** with a local Ollama instance. If you'd rather not set anything up, a 30-minute free trial starts with your first meeting, and [Vexl plans](#natively-plans-ready-to-use-no-api-keys) start at $8/month, $80/year, or a one-time $5 pack. Commercial use requires a separate written license.
+
+#### Do I need API keys?
+
+No. Install Vexl and start a meeting: with no AI set up, a 30-minute free trial starts on its own, using Vexl's own AI and transcription. After that, a Vexl plan or pack gives you AI, live transcription and web search on one key that you paste once. Bringing your own keys or running local models is optional, for anyone who prefers it.
+
+#### Does Vexl work with Zoom, Teams, and Google Meet?
+
+Yes. Vexl uses a Rust-based system audio capture that works universally across any desktop application, including Zoom, Microsoft Teams, Google Meet, Slack, and Discord.
+
+#### Is my data safe?
+
+Vexl is built on **Privacy-by-Design**. By default, all transcripts, vector embeddings (Local RAG), and keys are stored locally on your machine. The app reports which features are used and how often, linked to your install and to your trial or account if you have one, and never what you say, see or type. You can turn this off under Advanced in **Settings → General**; see [PRIVACY.md](PRIVACY.md).
+
+#### Can I use it for technical interviews?
+
+Vexl is a powerful assistant for any professional situation. However, users are responsible for complying with their company policies and interview guidelines.
+
+#### How do I use local models?
+
+Simply install **Ollama**, run a model (e.g., `ollama run llama3`), and Vexl will automatically detect it. Enable "Ollama" in the AI Providers settings to switch to offline mode.
+
+#### What is Auto Answer, and is it on by default?
+
+Auto Answer responds without you asking. When the other person finishes a question, an on-device model and an AI judge decide whether it's genuinely aimed at you, and Vexl either answers or stays silent: rhetorical asides and questions meant for someone else are ignored. It is **off by default**; enable it in **Settings → General**. It is part of Vexl Pro, or free when you share the transcripts of the meetings where it runs.
+
+#### Do I need the browser extension?
+
+No — it's optional. It adds one thing: pressing **⌘/Ctrl+Y** hands the page you're currently reading to Vexl, so a job description, a coding problem, or a page of documentation becomes context for your next answer. Without it, screenshot OCR still covers anything on screen.
+
+#### How does Vexl compare to Cluely?
+
+Cluely is a $20/month cloud-based tool that stores all data on their servers. In mid-2025, Cluely suffered a data breach that exposed personal information, transcripts, and screenshots of 83,000 users. Vexl is free for personal/non-commercial use with your own keys, ready to use with no keys from $8/month, source-available, and stores your meetings on your device. It supports any LLM (not just one vendor), offers local AI via Ollama, and has battle-tested stealth mode. Vexl has never had a data breach, and your transcripts are not kept on our servers to be breached (unless you choose to share them to improve Auto Answer).
+
+#### Is stealth mode actually undetectable?
+
+In the meeting apps we test, yes. Vexl hides from the dock, disguises process names as harmless system utilities (Terminal, Activity Monitor, System Settings), and syncs state across all windows. It has been hardened across five major releases and tested against screen share detection in Zoom, Teams, and Google Meet. This is best-effort, not guaranteed: on macOS 15.4+ Apple can let modern capture tools see it anyway, and a phone camera always can.
+
+#### Zoom shows my overlay in screen share — how do I fix it?
+
+Google Meet, Teams, and QuickTime hide Vexl automatically — nothing to configure. Zoom is the one exception: whether it respects Vexl's "don't capture me" flag depends on one setting.
+
+Go to **Zoom → Settings → Share Screen → Advanced → Screen capture mode** and choose **"Advanced capture with window filtering."**
+
+<p align="center">
+  <img src="assets/help/zoom-screen-capture-mode.png" width="560" alt="Zoom Settings → Share Screen → Screen capture mode set to Advanced capture with window filtering">
+</p>
+
+The "...with window filtering" modes tell Zoom to leave out windows that mark themselves as private, which is exactly what Vexl does. **"Advanced capture without window filtering"** grabs the raw screen and will show Vexl, so avoid it.
+
+#### Does Vexl work on LeetCode and HackerRank?
+
+Yes. Vexl's screenshot + OCR captures any visible coding problem and returns a full solution through the invisible overlay. It works on LeetCode, HackerRank, CoderPad, Codility, HackerEarth, Karat, and any browser-based coding environment.
+
+#### Is Vexl detectable during coding interviews?
+
+For standard online assessments (LeetCode, HackerRank, CoderPad, etc.), Vexl is built not to be seen: Process Disguise can present it as Terminal, System Settings or Activity Monitor, and the overlay stays out of screen recordings and screen shares. Stealth is best-effort, not guaranteed, and it is **not** designed to bypass dedicated proctoring software like Pearson VUE, ProctorU, or Respondus Lockdown Browser, which operate at the OS level.
+
+#### Is Vexl a free alternative to Interview Coder?
+
+Yes. Vexl covers what Interview Coder is known for (screenshot OCR, real-time coding help, an invisible overlay and a process-level disguise) and adds behavioral interview support, Visual Answers for system design, local RAG memory, and a choice of a ready-to-use plan or any LLM you bring. Free for personal use with your own keys.
+
+#### Is Vexl stealthier than Interview Coder?
+
+Vexl disguises its process on macOS and Windows, as Interview Coder does, and puts more layers around it: tooltips, dialogs, dropdowns and notifications are kept out of screen shares, there is no Dock, taskbar or tray icon in Undetectable mode, and third-party analytics switch off while it is on. Interview Coder is paid; Vexl includes all of this free for personal use. No tool can honestly promise to be undetectable, and we don't.
+
+#### Can Vexl draw system design diagrams during an interview?
+
+Yes. Visual Answers draws system designs, flowcharts, sequence diagrams, ER diagrams and charts live inside the answer. Ask in any of the nine modes, by voice or by typing, in English, Spanish, Russian, Chinese or Japanese.
+
+#### What is the best free alternative to Cluely, Interview Coder and Final Round AI?
+
+Vexl is free for personal use with your own API keys, or ready in a minute with no keys on a 30-minute free trial and plans from $8/month. It stores your meetings on your machine, works with any LLM or fully offline with Ollama, and includes its full stealth feature set, Visual Answers and meeting notes at no cost.
+
+---
+
+## Alternatives Vexl Replaces
+
+Vexl is a free-for-personal-use, source-available alternative to:
+
+| Tool                | What Vexl replaces                                                              |
+| :------------------ | :---------------------------------------------------------------------------------- |
+| **Cluely**          | Real-time AI meeting copilot — without the $20/mo fee or data breach risk           |
+| **Final Round AI**  | Live AI interview copilot — without the $149/mo fee or proctor-visible taskbar icon |
+| **LockedIn AI**     | Real-time interview assistant — without cloud lock-in or $70/mo                     |
+| **Interview Coder** | AI coding interview helper, with matching process-level stealth, Visual Answers and the full interview loop, for free |
+| **Parakeet AI**     | Live meeting assistant — with local RAG memory and full history dashboard           |
+| **Metaview**        | Automated meeting notes — source-available and locally stored                       |
+| **Otter.ai**        | Transcription and meeting summaries — without cloud storage                         |
+| **Fireflies.ai**    | Meeting recorder and AI notetaker — fully local storage                             |
+| **Teal**            | Job search and interview assistant — your data on your device, free for personal use |
+
+---
+
+`ai-assistant` · `meeting-notes` · `interview-helper` · `cluely-alternative` · `cluely` · `lockhead-ai` · `lockheed-ai` · `parakeet-ai` · `interview-coder` · `final-round-ai` · `metaview-alternative` · `otter-ai-alternative` · `fireflies-alternative` · `local-ai` · `ollama` · `electron` · `privacy-first` · `source-available` · `real-time-transcription` · `interview-copilot` · `ai-meeting-assistant` · `moltbot`
+
+---
+
+
+## Star History
+
+<a href="https://star-history.com/#evinjohnn/natively-cluely-ai-assistant&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=evinjohnn/natively-cluely-ai-assistant&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=evinjohnn/natively-cluely-ai-assistant&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=evinjohnn/natively-cluely-ai-assistant&type=Date" />
+ </picture>
+</a>
+
+<!-- SEO: free ai interview copilot · cluely clone · cluely alternative · source-available cluely · cluely free version · cluely github · interview coder alternative · interview coder free · interview coder source-available · free interview coder · leetcode ai assistant · hackerrank ai helper · coding interview ai · undetectable coding interview ai · ai for leetcode · ai coding interview assistant · final round ai alternative · lockedin ai alternative · parakeet ai alternative · free interview cheating tool · ai interview assistant · real-time interview ai · undetectable interview ai · best ai interview tool 2025 2026 · source-available interview ai · stealth interview ai · interview cheating software · ai copilot interview · free interview ai · source-available cluely clone · leetcode cheating tool · hackerrank cheat · coding interview cheat sheet ai -->
+
+<sub>
+free-ai-interview-copilot · source-available-cluely · cluely-alternative · cluely-clone · interview-coder-alternative · final-round-ai-alternative · lockedin-ai-alternative · ai-interview-assistant · real-time-interview-ai · undetectable-interview-ai · stealth-mode · local-ai · ollama · byok · rag · electron · rust · privacy-first · meeting-assistant · interview-helper · source-available-interview-ai
+</sub>

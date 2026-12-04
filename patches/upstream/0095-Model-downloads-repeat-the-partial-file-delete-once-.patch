@@ -1,0 +1,40 @@
+From 839888a2503b697ca82b9a08ad064ed01a991d60 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:41:08 -0500
+Subject: [PATCH 095/130] Model downloads: repeat the partial-file delete once
+ the stream has closed (a destroy() before the lazy open() let the open
+ recreate the file after the unlink)
+
+---
+ electron/audio/whisper/nemotron/downloadFiles.ts | 3 +++
+ electron/audio/whisper/parakeet/downloadFiles.ts | 3 +++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/electron/audio/whisper/nemotron/downloadFiles.ts b/electron/audio/whisper/nemotron/downloadFiles.ts
+index cc708d32..b379c5c7 100644
+--- a/electron/audio/whisper/nemotron/downloadFiles.ts
++++ b/electron/audio/whisper/nemotron/downloadFiles.ts
+@@ -143,6 +143,9 @@ export async function downloadNemotronFiles(
+     } catch (downloadErr) {
+       // Never leave a partial behind: closing first matters on Windows, where
+       // an open file cannot be removed.
++      // destroy() before the lazy open() has finished lets the open create the file AFTER the
++      // unlink below, so the delete is repeated once the stream has really closed (never blocks the throw).
++      fileStream.once('close', () => { try { fs.unlinkSync(partialPath); } catch { /* already gone */ } });
+       fileStream.destroy();
+       try { fs.rmSync(partialPath, { force: true }); } catch { /* still locked — cleanOrphanedPartialFiles gets it later */ }
+       throw downloadErr;
+diff --git a/electron/audio/whisper/parakeet/downloadFiles.ts b/electron/audio/whisper/parakeet/downloadFiles.ts
+index b2f3cfc9..51c508d9 100644
+--- a/electron/audio/whisper/parakeet/downloadFiles.ts
++++ b/electron/audio/whisper/parakeet/downloadFiles.ts
+@@ -248,6 +248,9 @@ export async function downloadParakeetFiles(
+       }
+     } catch (downloadErr) {
+       // Close first: an open handle keeps the partial undeletable on Windows.
++      // destroy() before the lazy open() has finished lets the open create the file AFTER the
++      // unlink below, so the delete is repeated once the stream has really closed (never blocks the throw).
++      fileStream.once('close', () => { try { fs.unlinkSync(partialPath); } catch { /* already gone */ } });
+       fileStream.destroy();
+       try {
+         fs.unlinkSync(partialPath);

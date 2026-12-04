@@ -1,0 +1,76 @@
+From 296bf864d9f5acb74be5e312a88b5633a48c1e10 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:20:58 -0500
+Subject: [PATCH 070/130] Test: vision probe image is held in memory; docs:
+ round-2 numbers
+
+---
+ docs/audit/2026-12-03-hardening.md                    |  4 ++--
+ .../__tests__/VisionProbeWiring2026_10_01.test.mjs    | 11 +++++++----
+ 2 files changed, 9 insertions(+), 6 deletions(-)
+
+diff --git a/docs/audit/2026-12-03-hardening.md b/docs/audit/2026-12-03-hardening.md
+index 3b0c48e2..22c50865 100644
+--- a/docs/audit/2026-12-03-hardening.md
++++ b/docs/audit/2026-12-03-hardening.md
+@@ -52,7 +52,7 @@ Evidence legend: **measured** (ran here) · **estimate** (published formula / ch
+ 
+ | Item | After | Kind |
+ |---|---|---|
+-| `npm test` (last full run) | 18,202 tests · 17,891 pass · **181 fail** · 24 cancelled · 105 skipped. Versus the baseline failure set: **4 baseline failures fixed, 1 new** (a source pin on `GoogleSTT.ts` that the reconnect-ladder fix legitimately changed); that pin was relaxed afterwards and its file re-ran 23/23. So: no regression outstanding, 180 pre-existing failures remain. | measured |
++| `npm test` (last full run) | 18,202 tests · 17,919 pass · **171 fail** · 6 cancelled · 105 skipped. Against the baseline failure set: **65 baseline failures fixed** (stale screenshot/vision fixtures and source pins, plus real races), **2 new that I introduced by moving the vision probe image into memory — fixed in the same round (file re-ran 30/30)**. 171 pre-existing failures remain (private `premium/` submodule absent; drifted source pins; sqlite temp-dir environment). | measured |
+ | `typecheck:electron` (TS7 and TS5), root `typecheck:ts7` | only the same 2 premium errors / clean | measured |
+ | `npm audit --omit=dev` | **0** | measured |
+ | `npm audit` (all) | 8: electron-builder chain (moderate; the offered fix is a *downgrade* to 25.1.0, not applied) + **1 high `tar` reachable only through dev-time `node-gyp`** (node-gyp 13.1.0 still needs tar 7) | measured |
+@@ -71,7 +71,7 @@ Evidence legend: **measured** (ran here) · **estimate** (published formula / ch
+ 3. **Active (mid-capture) CPU/RAM of the whole app was NOT measured** (needs Screen Recording permission); idle was, with the caveats in §3. The unpackaged production build cannot load its `file://` renderer, so the idle numbers use the Vite dev renderer.
+ 4. **Capture exclusion is unverified end to end.** The live check skipped (Screen Recording `denied` for the runner). macOS 15+ ScreenCaptureKit may ignore `NSWindowSharingNone`; Windows < 19041 shows a black box instead of excluding. No UI string claims invisibility (pinned by a test).
+ 5. **Windows 10 / 11: nothing executed.** All Windows branches (build classification, DPAPI, `taskkill`, mixed DPI, global shortcuts, cropper shield order) have injected-platform unit tests only. `ci.yml` has never run on GitHub.
+-6. **180 pre-existing test failures remain** (none new): tests that import the private `premium/` submodule (absent — needs credentials), and source-pin tests that drifted from `main.ts` / `ipcHandlers.ts`. "100 % pass" is therefore not achievable in this environment.
++6. **About 170 pre-existing test failures remain** (none new): tests that import the private `premium/` submodule (absent — needs credentials), and source-pin tests that drifted from `main.ts` / `ipcHandlers.ts`. "100 % pass" is therefore not achievable in this environment.
+ 7. **EDR / antivirus risk is reported, not reduced.** Process masquerading (`audiodg.exe` / `corespeechd`, `appId` `com.apple.corespeechd`), `powershell -EncodedCommand` + `Add-Type` in `BrowserPageCrop.ts` (also the assessment-refusal retry), global low-level keyboard/mouse hooks, window-title enumeration, no Windows code signing. I did not extend or harden any of these; the recommendation is removal, not polish.
+ 8. Still open (found, not fixed): `AntigravityService.ts` embeds a vendor OAuth client secret (a build-time bake-in like the calendar secret is possible but needs a release gate); `EmbeddingProviderResolver` has its own loopback list; `docs/releases/v3.2.1.md` still says Electron 43.7.7; the auto-start Hindsight server cannot run from a Windows source checkout (it now fails with a typed error instead of `ENOENT`); a user-saved `http://<remote>` custom embedding endpoint is now refused (by design).
+ 
+diff --git a/electron/services/__tests__/VisionProbeWiring2026_10_01.test.mjs b/electron/services/__tests__/VisionProbeWiring2026_10_01.test.mjs
+index 8214abf3..1567c282 100644
+--- a/electron/services/__tests__/VisionProbeWiring2026_10_01.test.mjs
++++ b/electron/services/__tests__/VisionProbeWiring2026_10_01.test.mjs
+@@ -21,6 +21,8 @@ require.cache[electronPath] = {
+ };
+ const { LLMHelper } = require(dist('LLMHelper.js'));
+ const { VisionCapabilityStore, __setVisionCapabilityStore } = require(dist('llm/visionCapabilityStore.js'));
++// The probe's test image is held in memory (services/screen/volatileImages.ts), not written: "exists" means "is held".
++const { imageExists } = require(dist('services/screen/volatileImages.js'));
+ 
+ let store;
+ beforeEach(() => { store = new VisionCapabilityStore({ filePath: null }); __setVisionCapabilityStore(store); });
+@@ -42,7 +44,7 @@ function helper(state = {}) {
+ function withAdapters(h, reply) {
+   const seen = [];
+   const adapter = (name) => async function* (_prompt, _system, imagePaths) {
+-    seen.push({ name, imagePaths: [...(imagePaths || [])], existed: (imagePaths || []).every((p) => fs.existsSync(p)) });
++    seen.push({ name, imagePaths: [...(imagePaths || [])], existed: (imagePaths || []).every((p) => imageExists(p)) });
+     const r = typeof reply === 'function' ? reply(name) : reply;
+     if (r instanceof Error) throw r;
+     yield r;
+@@ -56,7 +58,7 @@ function withAdapters(h, reply) {
+   for (const name of ['streamWithDeepseek', 'streamWithGroqMultimodal', 'streamWithGroq', 'streamWithNatively', 'streamWithGeminiModel', 'streamWithClaudeMultimodal', 'streamWithClaude', 'streamWithOpenai']) {
+     if (!Object.prototype.hasOwnProperty.call(h, name)) h[name] = record(name);
+   }
+-  h.streamWithOpenaiMultimodal = async function* (_prompt, imagePaths) { seen.push({ name: 'streamWithOpenaiMultimodal', imagePaths: [...imagePaths], existed: imagePaths.every((p) => fs.existsSync(p)) }); const r = typeof reply === 'function' ? reply('openai') : reply; if (r instanceof Error) throw r; yield r; };
++  h.streamWithOpenaiMultimodal = async function* (_prompt, imagePaths) { seen.push({ name: 'streamWithOpenaiMultimodal', imagePaths: [...imagePaths], existed: imagePaths.every((p) => imageExists(p)) }); const r = typeof reply === 'function' ? reply('openai') : reply; if (r instanceof Error) throw r; yield r; };
+   return seen;
+ }
+ const settle = () => new Promise((r) => setTimeout(r, 30));
+@@ -69,8 +71,9 @@ describe('setModel starts a test only when it should', () => {
+     await settle();
+     assert.equal(seen.length, 1);
+     assert.equal(seen[0].name, 'streamWithFluxion');
+-    assert.equal(seen[0].existed, true, 'the adapter was handed a file that exists');
+-    assert.equal(fs.existsSync(seen[0].imagePaths[0]), false, 'and it is removed afterwards');
++    assert.equal(seen[0].existed, true, 'the adapter was handed an image that exists (in memory)');
++    assert.equal(fs.existsSync(seen[0].imagePaths[0]), false, 'it never existed as a file');
++    assert.equal(imageExists(seen[0].imagePaths[0]), false, 'and it is dropped afterwards');
+     assert.deepEqual(store.tested('fluxion', '', 'glm-5.3')?.reads, false);
+   });
+   test('probing is off until enabled: tests and benchmarks never send one by accident', async () => {

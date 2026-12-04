@@ -1,0 +1,23 @@
+From ec996b451b2d7b37f2c7762fcf897a388665bdba Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 14:53:52 -0500
+Subject: [PATCH 060/130] Test pin: GoogleSTT terminal-error expression may
+ also end on an exhausted reconnect ladder
+
+---
+ .../__tests__/SttProviderTerminalErrors2026_11_01.test.mjs      | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/electron/audio/__tests__/SttProviderTerminalErrors2026_11_01.test.mjs b/electron/audio/__tests__/SttProviderTerminalErrors2026_11_01.test.mjs
+index 60d04882..f0c74090 100644
+--- a/electron/audio/__tests__/SttProviderTerminalErrors2026_11_01.test.mjs
++++ b/electron/audio/__tests__/SttProviderTerminalErrors2026_11_01.test.mjs
+@@ -212,7 +212,7 @@ describe('Soniox', () => {
+ describe('Google', () => {
+     test('a permanent gRPC failure that is not a credential problem is emitted terminal', () => {
+         const src = read('electron/audio/GoogleSTT.ts');
+-        assert.match(src, /: isPermanent\s*\? Object\.assign\(err instanceof Error \? err : new Error\(String\(\(err as any\)\?\.message \?\? err\)\), \{ terminal: true \}\)\s*: err,/);
++        assert.match(src, /: isPermanent(?: \|\| exhausted)?\s*\? Object\.assign\(err instanceof Error \? err : new Error\(String\(\(err as any\)\?\.message \?\? err\)\), \{ terminal: true \}\)\s*: err,/);
+         // PERMISSION_DENIED (7) is in the permanent set the terminal flag follows.
+         assert.match(src, /PERMANENT_GRPC_CODES = new Set\(\[3, 7, 16\]\)/);
+     });

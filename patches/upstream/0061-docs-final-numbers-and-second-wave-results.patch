@@ -1,0 +1,46 @@
+From 9ad113d04fafedaa6131a54978f38351519f608a Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 14:54:08 -0500
+Subject: [PATCH 061/130] docs: final numbers and second-wave results
+
+---
+ docs/audit/2026-12-03-hardening.md | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/docs/audit/2026-12-03-hardening.md b/docs/audit/2026-12-03-hardening.md
+index 559f22ed..9b080fb9 100644
+--- a/docs/audit/2026-12-03-hardening.md
++++ b/docs/audit/2026-12-03-hardening.md
+@@ -28,6 +28,7 @@ Evidence legend: **measured** (ran here) · **estimate** (published formula / ch
+ - Screen **transcriptions** are memory-only (bounded LRU); migration v35 drops `screenshot_descriptions` and VACUUMs.
+ - PostHog/Axiom/Sentry code removed; telemetry is local JSONL only. Log redaction now covers free-text `Authorization:` / `x-goog-api-key:` / `?key=` / `token=`.
+ - Electron 43.7.7 → **43.9.0** (compromised intermediate-certificate advisory; ABI unchanged, no native rebuild needed).
++- Second wave: `hindsightApiKey` and `stealthProxy` (a URL that can embed credentials) moved out of `settings.json` into a `safeStorage` file (Keychain / DPAPI), session-only when unavailable, one-time scrubbing migration; a custom embedding endpoint that would send text + API key over cleartext `http://` to a non-local host is refused (scheme-less remote hosts default to `https`); LiteLLM / 9Router auto-derived output budgets held to the shared ceiling.
+ - `.gitignore` covers `.env.*`, `*.pem/*.p12/*.pfx/*.key/*.cer/*.keystore/*.mobileprovision`; `.gitleaks.toml` allow-lists only synthetic test fixtures.
+ 
+ **Token efficiency**
+@@ -43,13 +44,14 @@ Evidence legend: **measured** (ran here) · **estimate** (published formula / ch
+ 
+ **Setup / preflight**
+ - `npm run setup` = Node gate → `npm ci` (no shell) → headless Electron runtime doctor (`scripts/preflight-electron.cjs`: macOS Screen Recording / Microphone / Accessibility / safeStorage, Windows 10-vs-11 build, < 19041 notice, per-display DPI, native-module load) → API-key dry run (`GET /models`, 5 s, never prints a secret, 429/5xx/offline = warning). `.github/workflows/ci.yml`: macOS + Windows + windows-2022 matrix.
++- Second wave (reliability): HuggingFace and Ollama downloads get an idle (stall) timeout instead of a wall-clock cap; GoogleSTT lazy reconnect backs off and ends in one terminal error; STT failover probe is bounded; embedding retry has jitter; PhoneMirror status timer cannot raise an unhandled rejection; release-notes fetch is parallel under one 6 s deadline.
+ - `tar` override scoped (`node-gyp → ^7.5.4`) so a clean install works.
+ 
+ ## 3. Results (after)
+ 
+ | Item | After | Kind |
+ |---|---|---|
+-| `npm test` | 18,129 tests · 17,819 pass · **180 fail** · 24 cancelled · 105 skipped. **0 failures that were not in the baseline; 4 baseline failures fixed.** | measured |
++| `npm test` (last full run) | 18,202 tests · 17,891 pass · **181 fail** · 24 cancelled · 105 skipped. Versus the baseline failure set: **4 baseline failures fixed, 1 new** (a source pin on `GoogleSTT.ts` that the reconnect-ladder fix legitimately changed); that pin was relaxed afterwards and its file re-ran 23/23. So: no regression outstanding, 180 pre-existing failures remain. | measured |
+ | `typecheck:electron` (TS7 and TS5), root `typecheck:ts7` | only the same 2 premium errors / clean | measured |
+ | `npm audit --omit=dev` | **0** | measured |
+ | `npm audit` (all) | 8: electron-builder chain (moderate; the offered fix is a *downgrade* to 25.1.0, not applied) + **1 high `tar` reachable only through dev-time `node-gyp`** (node-gyp 13.1.0 still needs tar 7) | measured |
+@@ -69,7 +71,7 @@ Evidence legend: **measured** (ran here) · **estimate** (published formula / ch
+ 5. **Windows 10 / 11: nothing executed.** All Windows branches (build classification, DPAPI, `taskkill`, mixed DPI, global shortcuts, cropper shield order) have injected-platform unit tests only. `ci.yml` has never run on GitHub.
+ 6. **180 pre-existing test failures remain** (none new): tests that import the private `premium/` submodule (absent — needs credentials), and source-pin tests that drifted from `main.ts` / `ipcHandlers.ts`. "100 % pass" is therefore not achievable in this environment.
+ 7. **EDR / antivirus risk is reported, not reduced.** Process masquerading (`audiodg.exe` / `corespeechd`, `appId` `com.apple.corespeechd`), `powershell -EncodedCommand` + `Add-Type` in `BrowserPageCrop.ts` (also the assessment-refusal retry), global low-level keyboard/mouse hooks, window-title enumeration, no Windows code signing. I did not extend or harden any of these; the recommendation is removal, not polish.
+-8. Still open (found, not fixed): plaintext `hindsightApiKey` / `stealthProxy` URL in settings JSON; `CustomEmbeddingProvider` coerces a scheme-less host to `http://`; `update-available` awaits up to 20 s of release-note fetches; `HindsightManager` spawns `bash` on Windows; HuggingFace downloader body has no idle timeout.
++8. Still open (found, not fixed): `AntigravityService.ts` embeds a vendor OAuth client secret (a build-time bake-in like the calendar secret is possible but needs a release gate); `EmbeddingProviderResolver` has its own loopback list; `docs/releases/v3.2.1.md` still says Electron 43.7.7; the auto-start Hindsight server cannot run from a Windows source checkout (it now fails with a typed error instead of `ENOENT`); a user-saved `http://<remote>` custom embedding endpoint is now refused (by design).
+ 
+ ## 5. Re-running the checks
+ 

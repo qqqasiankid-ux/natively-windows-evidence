@@ -1,0 +1,127 @@
+From 28239a61f4893de259149a6cb99c750a5671439c Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 07:01:04 -0500
+Subject: [PATCH 119/130] Pin renderer isolation flags and strict shell CSP
+
+---
+ CHANGELOG.md                                  |  1 +
+ docs/audit/2026-12-03-gates-round1.md         | 16 +++++
+ .../__tests__/RendererSecurityFlags.test.mjs  | 63 +++++++++++++++++++
+ 3 files changed, 80 insertions(+)
+ create mode 100644 electron/utils/__tests__/RendererSecurityFlags.test.mjs
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 78242ade..dad6eb41 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,7 @@
+ ### Added
+ 
+ - **Per-meeting AI budget** — `sessionTokenCap` (or `NATIVELY_SESSION_TOKEN_CAP`) caps the estimated tokens one meeting may spend. Once reached, automatic and manual AI calls are refused in the main process instead of billed. 0/unset keeps today's unlimited behavior; the ledger is readable over `get-session-budget`.
++- **Renderer isolation checks** — every BrowserWindow is asserted to use `contextIsolation: true` / `nodeIntegration: false`, and the shell CSP is pinned to no eval/object/base/inline-script.
+ - **Zod IPC validation** — `set-model`, `open-external`, `set-setting`, the id/array channels and every `*-api-key` setter parse their renderer argument with shared schemas (bounded model id; https / macOS-settings URL only; bounded key with no control characters) before the main process uses it.
+ - **First-run BYOK path** — the welcome screen now offers “Use my own API keys”, which opens Settings › AI Providers and finishes onboarding, so a fresh install can be set up without a `.env` file or a plan.
+ - **macOS DMG verified** — built `corespeechd-3.2.1-x64.dmg`, mounted it as **Vexl**, confirmed the app inside is the stealth `corespeechd.app` with bundle id `ai.vexl.assistant`; the Windows workflow builds the `.exe` counterpart.
+diff --git a/docs/audit/2026-12-03-gates-round1.md b/docs/audit/2026-12-03-gates-round1.md
+index d25f3ac6..2e103f28 100644
+--- a/docs/audit/2026-12-03-gates-round1.md
++++ b/docs/audit/2026-12-03-gates-round1.md
+@@ -102,6 +102,14 @@ workflow runs on `macos-26`, and both release workflows now call
+   `.exe` on `windows-latest` (optional Authenticode secrets); the macOS
+   workflow builds the signed/notarized DMG. `packaging-config` pins both.
+ 
++## Security — renderer isolation
++
++`RendererSecurityFlags` scans every `webPreferences` block (10 windows): all
++explicitly set `contextIsolation: true` / `nodeIntegration: false`, and no file
++enables node integration. It also pins the shell CSP (`object-src 'none'`,
++`base-uri 'none'`, no `unsafe-eval`, no `unsafe-inline`/remote scripts) and the
++capture fallback page (`default-src 'none'`).
++
+ ## Security — IPC validation
+ 
+ `electron/utils/ipcSchemas.ts` holds shared Zod schemas. `open-external` now
+@@ -154,6 +162,14 @@ answers, manual chat, code hint, brainstorm, recap, clarify, follow-ups and live
+ helpers — and records refusals. A new meeting resets the ledger; `get-session-budget`
+ exposes it. Coverage: `SessionTokenBudget` 10/10.
+ 
++## Security — renderer isolation
++
++`RendererSecurityFlags` scans every `webPreferences` block (10 windows): all
++explicitly set `contextIsolation: true` / `nodeIntegration: false`, and no file
++enables node integration. It also pins the shell CSP (`object-src 'none'`,
++`base-uri 'none'`, no `unsafe-eval`, no `unsafe-inline`/remote scripts) and the
++capture fallback page (`default-src 'none'`).
++
+ ## Security — IPC validation
+ 
+ `electron/utils/ipcSchemas.ts` holds shared Zod schemas. `open-external` only
+diff --git a/electron/utils/__tests__/RendererSecurityFlags.test.mjs b/electron/utils/__tests__/RendererSecurityFlags.test.mjs
+new file mode 100644
+index 00000000..ec73f768
+--- /dev/null
++++ b/electron/utils/__tests__/RendererSecurityFlags.test.mjs
+@@ -0,0 +1,63 @@
++// Section 5: renderer security flags. Every BrowserWindow must isolate the
++// renderer; the shell CSP must deny object/base injection and inline eval.
++import { test, describe } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++
++const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
++const electronSources = [];
++(function walk(dir) {
++  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
++    const full = path.join(dir, entry.name);
++    if (entry.isDirectory()) { if (entry.name !== '__tests__') walk(full); }
++    else if (entry.name.endsWith('.ts')) electronSources.push(full);
++  }
++})(path.join(ROOT, 'electron'));
++
++describe('BrowserWindow isolation', () => {
++  test('no window enables node integration or disables context isolation', () => {
++    for (const file of electronSources) {
++      const src = fs.readFileSync(file, 'utf8');
++      assert.doesNotMatch(src, /nodeIntegration:\s*true/, path.relative(ROOT, file));
++      assert.doesNotMatch(src, /contextIsolation:\s*false/, path.relative(ROOT, file));
++    }
++  });
++
++  test('every webPreferences block states both flags explicitly', () => {
++    let blocks = 0;
++    for (const file of electronSources) {
++      const src = fs.readFileSync(file, 'utf8');
++      for (const m of src.matchAll(/webPreferences:\s*\{([\s\S]{0,500}?)\}/g)) {
++        blocks++;
++        assert.match(m[1], /contextIsolation:\s*true/, `${path.relative(ROOT, file)}: contextIsolation`);
++        assert.match(m[1], /nodeIntegration:\s*false/, `${path.relative(ROOT, file)}: nodeIntegration`);
++      }
++    }
++    assert.ok(blocks >= 10, `expected the known window set, found ${blocks}`);
++  });
++});
++
++describe('shell CSP', () => {
++  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
++
++  test('no eval, no object, no base injection', () => {
++    assert.doesNotMatch(html, /unsafe-eval/);
++    assert.match(html, /object-src 'none'/);
++    assert.match(html, /base-uri 'none'/);
++  });
++
++  test('scripts are hash/served-only (no unsafe-inline in script-src)', () => {
++    const scriptSrc = /script-src([^;]*)/.exec(html)?.[1] ?? '';
++    assert.ok(scriptSrc.length > 0, 'script-src present');
++    assert.doesNotMatch(scriptSrc, /unsafe-inline/);
++    assert.doesNotMatch(scriptSrc, /https:/);
++  });
++
++  test('the capture fallback page is locked down', () => {
++    const capture = fs.readFileSync(path.join(ROOT, 'electron/audio/fallback/capture.html'), 'utf8');
++    assert.match(capture, /default-src 'none'/);
++    assert.match(capture, /worker-src blob:/);
++  });
++});

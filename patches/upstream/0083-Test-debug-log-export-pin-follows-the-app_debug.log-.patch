@@ -1,0 +1,23 @@
+From d6160835f7735d0cf330933df1ad146971c8276d Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:26:52 -0500
+Subject: [PATCH 083/130] Test: debug log export pin follows the app_debug.log
+ rename
+
+---
+ .../__tests__/VerboseLoggingFullCapture2026_09_03.test.mjs      | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/electron/services/__tests__/VerboseLoggingFullCapture2026_09_03.test.mjs b/electron/services/__tests__/VerboseLoggingFullCapture2026_09_03.test.mjs
+index b201830f..54008203 100644
+--- a/electron/services/__tests__/VerboseLoggingFullCapture2026_09_03.test.mjs
++++ b/electron/services/__tests__/VerboseLoggingFullCapture2026_09_03.test.mjs
+@@ -216,7 +216,7 @@ test('the settings UI is a single toggle, with no leftover level control', () =>
+ test('the export handler collects all four artifact kinds', () => {
+   const src = read('electron/ipcHandlers.ts');
+   assert.match(src, /safeHandle\('export-debug-logs'/);
+-  assert.match(src, /natively_debug\.log\.prev/, 'the prior session is where a crash lives');
++  assert.match(src, /app_debug\.log\.prev/, 'the prior session is where a crash lives');
+   assert.match(src, /system-info\.json/);
+   assert.match(src, /shell\.showItemInFolder/);
+   // Cross-platform: no hardcoded platform paths in the export path.

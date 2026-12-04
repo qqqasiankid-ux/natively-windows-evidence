@@ -1,0 +1,46 @@
+From de3b1371744b93b5439f2921436e86366270d32e Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 14:06:24 -0500
+Subject: [PATCH 043/130] Fatal exit: release Hindsight tree and zero in-memory
+ frames via a helper (keeps the exit callback compact for its source pin)
+
+---
+ electron/main.ts | 18 ++++++++++++------
+ 1 file changed, 12 insertions(+), 6 deletions(-)
+
+diff --git a/electron/main.ts b/electron/main.ts
+index 3a6087db..cbdfac05 100644
+--- a/electron/main.ts
++++ b/electron/main.ts
+@@ -590,6 +590,17 @@ function emergencyCloseDatabase(reason: string): void {
+ // — fatal signals routinely arrive in pairs (e.g. the mic and system STT
+ // sockets failing in the same tick) and only the first may act.
+ let _fatalMainProcess: FatalMainProcessCoordinator | null = null;
++/**
++ * app.exit() skips will-quit, which is where the app-managed Hindsight server (a Python +
++ * Postgres process tree) is normally stopped: a fatal exit would orphan it on macOS and
++ * Windows. Captured frames live only in memory (screen/volatileImages.ts): zero them too.
++ * Best-effort; nothing here may block or throw out of the exit path.
++ */
++function releaseResourcesBeforeFatalExit(): void {
++  try { require('./services/HindsightManager').HindsightManager.getInstance().stopSync(); } catch { /* best-effort */ }
++  try { wipeAllVolatileImages(); } catch { /* best-effort */ }
++}
++
+ function terminateAfterFatalError(reason: string, exitCode: number, error?: unknown): void {
+   // 2026-11-14: every fatal exit tells the next launch it was one (app_run_ended
+   // 'crash'). The give-ups (renderer crash loop, rejection loop, a failed
+@@ -603,12 +614,7 @@ function terminateAfterFatalError(reason: string, exitCode: number, error?: unkn
+     _fatalMainProcess = new FatalMainProcessCoordinator({
+       closeDatabase: (why) => emergencyCloseDatabase(why),
+       exit: (code) => {
+-        // app.exit() skips will-quit, which is where the app-managed Hindsight server
+-        // (a Python + Postgres process tree) is normally stopped: a fatal exit would
+-        // orphan it on macOS and Windows. Never let that block the exit.
+-        try { require('./services/HindsightManager').HindsightManager.getInstance().stopSync(); } catch { /* best-effort */ }
+-        // Frames are in-memory only (screen/volatileImages.ts): zero them before the process goes.
+-        try { wipeAllVolatileImages(); } catch { /* best-effort */ }
++        releaseResourcesBeforeFatalExit();
+         // Lazy-require: `app` may not exist pre-whenReady or under
+         // ELECTRON_RUN_AS_NODE in a test harness.
+         try {

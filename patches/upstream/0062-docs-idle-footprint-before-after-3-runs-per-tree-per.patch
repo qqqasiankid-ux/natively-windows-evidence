@@ -1,0 +1,39 @@
+From 520a28c61b3f3a96121d4658d7a522ed540cc32c Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:08:02 -0500
+Subject: [PATCH 062/130] docs: idle footprint before/after (3 runs per tree,
+ per-process breakdown)
+
+---
+ docs/audit/2026-12-03-hardening.md | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/docs/audit/2026-12-03-hardening.md b/docs/audit/2026-12-03-hardening.md
+index 9b080fb9..b258b159 100644
+--- a/docs/audit/2026-12-03-hardening.md
++++ b/docs/audit/2026-12-03-hardening.md
+@@ -18,6 +18,7 @@ Evidence legend: **measured** (ran here) · **estimate** (published formula / ch
+ | Output ceiling | 65,536 tokens on every call; Ollama `num_predict` unset | source |
+ | Tokens per screenshot turn | ≈ 11.5 k (image 23 %, prompt 64 %, output 12 %): answer call + a second "record" vision call | estimate |
+ | Cross-turn dedupe | none on the live path (`dedupeUnchangedFrames` has no caller; dHash gate is dead code; it also missed 5/6 real paragraph changes) | measured |
++| Idle footprint of the whole app (see §3 for method) | summed process RSS ≈ 1.89–1.94 GB, CPU median ≈ 8.1 %, `screenshots/` and `extra_screenshots/` created at start-up | measured |
+ | Local capture→preprocess latency (1080p) | p95 29–381 ms per capture (synthetic frames; excludes `desktopCapturer` and overlay IPC) | measured |
+ | Fresh `npm ci` on a clean machine | **broken**: `overrides.tar=8.1.0` makes node-gyp's Electron-header install throw `extract needs input or file` | measured |
+ 
+@@ -59,6 +60,7 @@ Evidence legend: **measured** (ran here) · **estimate** (published formula / ch
+ | Disk writes on capture→dedupe→optimize→vision→preview→cleanup | **0** (every write primitive traced, incl. `sharp.toFile`) | measured (`NoDiskScreenPipeline.test.mjs`) |
+ | Network on the screen path | only the configured endpoint (TCP/DNS/UDP/fetch traced; canary proves the tracer sees strays); no remote host named in the screen modules; no third-party telemetry reference anywhere in `electron/` | measured (`NetworkAllowlistScreenPath.test.mjs`) |
+ | Fresh `npm run setup`, clean `HOME`, fresh clone | exit 0 in **93 s**, ends "OK with warnings" (macOS only) | measured |
++| Idle footprint of the whole app, after | summed process RSS ≈ 1.90–1.93 GB, CPU median 9.3–12.7 %, no screenshot directories created. Method: Vite dev renderer, `--use-mock-keychain`, fresh userData, 60 s unattended, 3 runs per tree; sum of per-process RSS counts shared pages repeatedly, so read it as an upper bound. Per-process breakdown (4 runs): GPU process ≈ 7–8 % in both trees; main process 0.7–1.2 % at baseline vs 1.9–2.3 % after. The diff adds no periodic timer and the after-tree log is no chattier, so I read the ≈ 1 pt as noise — **not proven**. Outbound sockets at idle (lsof every 4 s): none in either tree. A dev renderer is heavier than a production one; this is a before/after comparison, not a production number. | measured |
+ | Duplicate screenshots in one request | attachment image tokens **−80 %** (5 identical), −66.7 % (3), −60 % (1 distinct of 5); whole turn **−35 % / −21 % / −26 %**; no real change ever dropped in 8 scenarios | estimate over measured replay |
+ | Local stages, 1080p / 2880×1800 | collapse of a 5-frame tray p50 50–165 ms, max 344 ms; per-capture decode→hash→encode p95 ≤ 235 ms | measured (synthetic, loaded machine) |
+ 
+@@ -66,7 +68,7 @@ Evidence legend: **measured** (ran here) · **estimate** (published formula / ch
+ 
+ 1. **">= 70 % token reduction on duplicate/static screens" is met for attachment image tokens (−80 %), not for a whole turn (−35 %).** The replay benchmark's 98 % comes from a *cross-turn* gate that skips an entire answer when the screen is unchanged. It is **not enabled**: a one-glyph edit is invisible to dHash + block grids, the repo pins that the screen record never takes a perceptual match, and I cannot run live quality evaluations here. It lives in the benchmark (`strategy=proposed`) as the documented upper bound.
+ 2. **No local OCR-before-vision, no automatic ROI crop, no response-schema/compact-JSON output, no new prompt-cache keys.** OCR was deliberately retired in the repo (2026-05-17), `tesseract.js` would download `eng.traineddata` from a third-party CDN on first use (no language data is bundled), and the benchmark shows gating, not cropping, is the lever (ROI ≈ 1 pt). Prompt-cache gaps (no `prompt_cache_key` on the LiteLLM / 9Router / NIM / OpenRouter requests; Fluxion / AgentRouter send the system prompt as a plain string by design) are unchanged: whether those gateways accept the field cannot be verified offline.
+-3. **Idle/active CPU and RAM of the whole app were NOT measured.** An unattended launch stalls after `CredentialsManager: Initialized` (macOS Keychain / safeStorage prompt) and the unpackaged production build cannot load its `file://` renderer. I will not quote numbers from a half-started app. Idle outbound sockets seen before that point: none.
++3. **Active (mid-capture) CPU/RAM of the whole app was NOT measured** (needs Screen Recording permission); idle was, with the caveats in §3. The unpackaged production build cannot load its `file://` renderer, so the idle numbers use the Vite dev renderer.
+ 4. **Capture exclusion is unverified end to end.** The live check skipped (Screen Recording `denied` for the runner). macOS 15+ ScreenCaptureKit may ignore `NSWindowSharingNone`; Windows < 19041 shows a black box instead of excluding. No UI string claims invisibility (pinned by a test).
+ 5. **Windows 10 / 11: nothing executed.** All Windows branches (build classification, DPAPI, `taskkill`, mixed DPI, global shortcuts, cropper shield order) have injected-platform unit tests only. `ci.yml` has never run on GitHub.
+ 6. **180 pre-existing test failures remain** (none new): tests that import the private `premium/` submodule (absent — needs credentials), and source-pin tests that drifted from `main.ts` / `ipcHandlers.ts`. "100 % pass" is therefore not achievable in this environment.

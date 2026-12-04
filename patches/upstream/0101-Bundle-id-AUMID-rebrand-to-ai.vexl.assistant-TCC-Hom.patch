@@ -1,0 +1,340 @@
+From f876c5dfccb80b9df8d885b807d2485922158988 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 00:42:31 -0500
+Subject: [PATCH 101/130] Bundle id/AUMID rebrand to ai.vexl.assistant;
+ TCC/Homebrew paths follow
+
+---
+ CHANGELOG.md                                         |  1 +
+ build/entitlements.mac.plist                         |  2 +-
+ docs/audit/2026-12-03-gates-round1.md                | 12 +++++++-----
+ docs/homebrew-cask.md                                |  6 +++---
+ electron/ipcHandlers.ts                              |  4 ++--
+ .../services/__tests__/KeychainEntitlement.test.mjs  |  2 +-
+ .../__tests__/MeetingDetection2026_09_27.test.mjs    |  2 +-
+ .../utils/__tests__/windowsTaskbarPolicy.test.mjs    |  6 +++---
+ electron/utils/windowsTaskbarPolicy.ts               |  4 ++--
+ package.json                                         |  2 +-
+ scripts/__tests__/packaging-config.test.mjs          |  7 +++++++
+ scripts/brand-name.cjs                               |  3 +++
+ scripts/disguise-name.cjs                            |  2 +-
+ scripts/install-mac-fallback-models.sh               |  2 +-
+ scripts/natively-clean-install-models.sh             | 10 +++++-----
+ scripts/render-homebrew-cask.mjs                     |  6 +++---
+ scripts/uninstall-clean-natively.sh                  |  8 ++++----
+ 17 files changed, 46 insertions(+), 33 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 7f148128..e7bbbede 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -6,6 +6,7 @@
+ 
+ - **Per-meeting AI budget** — `sessionTokenCap` (or `NATIVELY_SESSION_TOKEN_CAP`) caps the estimated tokens one meeting may spend. Once reached, automatic and manual AI calls are refused in the main process instead of billed. 0/unset keeps today's unlimited behavior; the ledger is readable over `get-session-budget`.
+ - **Zod IPC validation** — `set-model`, `open-external` and `set-app-api-key` parse their renderer argument with shared schemas (bounded model id; https / macOS-settings URL only; bounded key with no control characters) before the main process uses it.
++- **Vexl bundle id** — `build.appId` (and the Windows AUMID, TCC repair id and Homebrew zap paths) is now `ai.vexl.assistant`, no longer the `com.apple.corespeechd` stealth alias. Stored keys survive (safeStorage is keyed by app name); macOS may ask for screen/mic permission once more after the identifier change.
+ - **Vexl brand** — the app now presents as **Vexl** in the UI, Finder/Spotlight, the Windows shortcut, the DMG volume and the docs. The on-disk executable, bundle name and helper names stay the stealth aliases (`corespeechd` / `audiodg`) so a proctoring scanner sees a system daemon, not a product.
+ - **New icon** — a V mark on the app's navy gradient, generated on Apple's icon grid for the bundle, Dock tile, Windows `.ico` and every PNG (`node scripts/generate-brand-icons.mjs`).
+ - **Outbound-host gate** — `npm run verify:outbound` fails on any new hardcoded domain in the main process until it is reviewed and classified.
+diff --git a/build/entitlements.mac.plist b/build/entitlements.mac.plist
+index 2462eeb6..a87f1d5b 100644
+--- a/build/entitlements.mac.plist
++++ b/build/entitlements.mac.plist
+@@ -65,7 +65,7 @@
+       This does NOT resolve issue #322; it restores the 2.8.5 status quo. The recovery path
+       (three failed cold starts escalate to needsCredentialReentry rather than an unrecoverable
+       empty state) is untouched and remains the mitigation. Re-adding this entitlement REQUIRES
+-      registering an App ID for com.apple.corespeechd with Keychain Sharing, generating a
++      registering an App ID for ai.vexl.assistant with Keychain Sharing, generating a
+       Developer ID provisioning profile, and wiring mac.provisioningProfile in
+       electron-builder.signed.cjs — and that route carries its own reported risk of a
+       login-keychain prompt on every launch (electron/electron#47341), so it must be verified on a
+diff --git a/docs/audit/2026-12-03-gates-round1.md b/docs/audit/2026-12-03-gates-round1.md
+index 1a9289b9..5b1c7eb5 100644
+--- a/docs/audit/2026-12-03-gates-round1.md
++++ b/docs/audit/2026-12-03-gates-round1.md
+@@ -168,14 +168,16 @@ non-decodable frame is always sent.
+     Windows `.ico` and PNGs (`scripts/generate-brand-icons.mjs`), and the
+     inlined OAuth icon was regenerated;
+   - README + 50 docs files branded (org/repo URLs and release history kept).
+-- The on-disk identity deliberately stays `corespeechd` / `audiodg` (process
+-  sanitization), and the bundle id stays `com.apple.corespeechd` (Keychain and
+-  auto-update are bound to it). A bundle-id rename needs a migration and is
+-  still to do.
++- The on-disk executable / bundle-name identity deliberately stays
++  `corespeechd` / `audiodg` (process sanitization), but the bundle id is now
++  `ai.vexl.assistant` (`build.appId`, Windows AUMID, TCC repair and the
++  Homebrew zap paths). macOS may ask for screen/mic permission once more after
++  the identifier change; Keychain's safeStorage item is keyed by app name, not
++  bundle id, so stored keys survive.
+ 
+ ## Not done / remaining
+ 
+-- Bundle-id rename + migration (`com.apple.corespeechd` → a Vexl id).
++- Physical Windows verification of the new bundle id / AUMID and installer.
+ - Physical Windows 10/11 run: capture exclusion, Alt+Tab/Taskbar, DPAPI,
+   installer.
+ - Runtime network egress capture (gate 2 second half).
+diff --git a/docs/homebrew-cask.md b/docs/homebrew-cask.md
+index b41f53fe..082403cb 100644
+--- a/docs/homebrew-cask.md
++++ b/docs/homebrew-cask.md
+@@ -163,7 +163,7 @@ When you do submit to core, the same `natively.rb` is the PR — drop the
+ `brew uninstall --cask natively` removes the app. `brew uninstall --zap` also
+ removes user data. The paths are derived from Electron's `app.getName()`, which
+ returns package.json's `name` (`natively`) — **not** the `Vexl` product
+-name — plus the `com.apple.corespeechd` app ID for the preference domain (that
++name — plus the `ai.vexl.assistant` app ID for the preference domain (that
+ app ID is unchanged by the stealth revert). The userData profile is pinned to
+ `Vexl` and migrated back from the 2.9.x disguise name (see
+ `electron/utils/migrateUserData.ts`), so both the `Vexl` dir and the 2.9.x
+@@ -176,8 +176,8 @@ app ID is unchanged by the stealth revert). The userData profile is pinned to
+ ~/Library/Caches/natively
+ ~/Library/Caches/natively-updater
+ ~/Library/Logs/natively
+-~/Library/Preferences/com.apple.corespeechd.plist
+-~/Library/Saved Application State/com.apple.corespeechd.savedState
++~/Library/Preferences/ai.vexl.assistant.plist
++~/Library/Saved Application State/ai.vexl.assistant.savedState
+ ```
+ 
+ The cask also zaps the legacy `com.electron.meeting-notes` preference domain so
+diff --git a/electron/ipcHandlers.ts b/electron/ipcHandlers.ts
+index e0ec7125..7bb64015 100644
+--- a/electron/ipcHandlers.ts
++++ b/electron/ipcHandlers.ts
+@@ -17558,9 +17558,9 @@ export function initializeIpcHandlers(appState: AppState): void {
+       //                  (== package.json build.appId for electron-builder)
+       // !app.isPackaged → 'com.github.Electron' (the dev Electron binary's
+       //                   bundle id; TCC entries land here in dev mode)
+-      bundleId = app.isPackaged ? 'com.apple.corespeechd' : 'com.github.Electron';
++      bundleId = app.isPackaged ? 'ai.vexl.assistant' : 'com.github.Electron';
+     } catch {
+-      bundleId = 'com.apple.corespeechd';
++      bundleId = 'ai.vexl.assistant';
+     }
+ 
+     const { execFile } = require('node:child_process');
+diff --git a/electron/services/__tests__/KeychainEntitlement.test.mjs b/electron/services/__tests__/KeychainEntitlement.test.mjs
+index 56ad3a56..e69f80a3 100644
+--- a/electron/services/__tests__/KeychainEntitlement.test.mjs
++++ b/electron/services/__tests__/KeychainEntitlement.test.mjs
+@@ -12,7 +12,7 @@
+ // provisioning profile is actually embedded. Re-adding it alone ships an unlaunchable app, and
+ // nothing else in CI would catch that (unit CI never signs or executes the .app).
+ //
+-// To legitimately re-add it: register an App ID for com.apple.corespeechd with Keychain
++// To legitimately re-add it: register an App ID for ai.vexl.assistant with Keychain
+ // Sharing, generate a Developer ID provisioning profile, set `mac.provisioningProfile` in
+ // electron-builder.signed.cjs, verify a signed build LAUNCHES, then update this test.
+ //
+diff --git a/electron/services/__tests__/MeetingDetection2026_09_27.test.mjs b/electron/services/__tests__/MeetingDetection2026_09_27.test.mjs
+index cc325862..16161977 100644
+--- a/electron/services/__tests__/MeetingDetection2026_09_27.test.mjs
++++ b/electron/services/__tests__/MeetingDetection2026_09_27.test.mjs
+@@ -50,7 +50,7 @@ test('macOS: a browser is a call only with a meeting in it', () => {
+ 
+ test('macOS: Natively itself, and unknown recorders, are never a call', () => {
+     assert.equal(detectMeeting(input('darwin', [{ pid: 500, path: MAC_SELF.execPath }]).i), null, 'our own pid');
+-    assert.equal(detectMeeting(input('darwin', [{ pid: 501, bundleId: 'com.apple.corespeechd.helper', path: '/Applications/Natively.app/Contents/Frameworks/Natively Helper.app/Contents/MacOS/Natively Helper' }]).i), null, 'our own helper');
++    assert.equal(detectMeeting(input('darwin', [{ pid: 501, bundleId: 'ai.vexl.assistant.helper', path: '/Applications/Natively.app/Contents/Frameworks/Natively Helper.app/Contents/MacOS/Natively Helper' }]).i), null, 'our own helper');
+     assert.equal(detectMeeting(input('darwin', [{ pid: 28295, path: '/opt/homebrew/Cellar/ffmpeg/8.1.2_1/bin/ffmpeg' }]).i), null, 'a terminal recording (measured shape: no bundle id)');
+     assert.equal(detectMeeting(input('darwin', []).i), null);
+ });
+diff --git a/electron/utils/__tests__/windowsTaskbarPolicy.test.mjs b/electron/utils/__tests__/windowsTaskbarPolicy.test.mjs
+index 2630b904..d1e4fd99 100644
+--- a/electron/utils/__tests__/windowsTaskbarPolicy.test.mjs
++++ b/electron/utils/__tests__/windowsTaskbarPolicy.test.mjs
+@@ -51,9 +51,9 @@ test('the undisguised app uses the installer shortcut AppUserModelID (build.appI
+ });
+ 
+ test('disguise modes keep their own AppUserModelIDs (they must NOT group with the real app)', () => {
+-  assert.equal(appUserModelIdForDisguise('terminal', true), 'com.apple.corespeechd.terminal');
+-  assert.equal(appUserModelIdForDisguise('settings', true), 'com.apple.corespeechd.settings');
+-  assert.equal(appUserModelIdForDisguise('activity', true), 'com.apple.corespeechd.activity');
++  assert.equal(appUserModelIdForDisguise('terminal', true), 'ai.vexl.assistant.terminal');
++  assert.equal(appUserModelIdForDisguise('settings', true), 'ai.vexl.assistant.settings');
++  assert.equal(appUserModelIdForDisguise('activity', true), 'ai.vexl.assistant.activity');
+ });
+ 
+ test('dev runs never use a packaged ID (Electron.lnk would claim it and paint Electron on the installed app)', () => {
+diff --git a/electron/utils/windowsTaskbarPolicy.ts b/electron/utils/windowsTaskbarPolicy.ts
+index e6594729..0a0eaaea 100644
+--- a/electron/utils/windowsTaskbarPolicy.ts
++++ b/electron/utils/windowsTaskbarPolicy.ts
+@@ -24,7 +24,7 @@
+ export type DisguiseModeId = 'terminal' | 'settings' | 'activity' | 'none';
+ 
+ /** Must equal package.json build.appId (the NSIS shortcut AppUserModelID). */
+-export const WINDOWS_APP_USER_MODEL_ID = 'com.apple.corespeechd';
++export const WINDOWS_APP_USER_MODEL_ID = 'ai.vexl.assistant';
+ 
+ const DISGUISE_MODES: readonly DisguiseModeId[] = ['none', 'terminal', 'settings', 'activity'];
+ 
+@@ -39,7 +39,7 @@ export const LEGACY_LOGIN_ITEM_NAMES: readonly string[] = DISGUISE_MODES.map(
+ // dev run had stamped it with the production ID, the taskbar resolved the
+ // INSTALLED app's button to that shortcut and drew Electron's icon.
+ export function appUserModelIdForDisguise(mode: DisguiseModeId, isPackaged: boolean): string {
+-  const id = mode === 'none' ? WINDOWS_APP_USER_MODEL_ID : `com.apple.corespeechd.${mode}`;
++  const id = mode === 'none' ? WINDOWS_APP_USER_MODEL_ID : `${WINDOWS_APP_USER_MODEL_ID}.${mode}`;
+   return isPackaged ? id : `${id}.dev`;
+ }
+ 
+diff --git a/package.json b/package.json
+index 9c5b227f..f0f07649 100644
+--- a/package.json
++++ b/package.json
+@@ -149,7 +149,7 @@
+   },
+   "build": {
+     "generateUpdatesFilesForAllChannels": true,
+-    "appId": "com.apple.corespeechd",
++    "appId": "ai.vexl.assistant",
+     "afterPack": "./scripts/after-pack.cjs",
+     "afterAllArtifactBuild": "./scripts/afterAllArtifactBuild.default.cjs",
+     "productName": "corespeechd",
+diff --git a/scripts/__tests__/packaging-config.test.mjs b/scripts/__tests__/packaging-config.test.mjs
+index 49e577e4..7a41cc97 100644
+--- a/scripts/__tests__/packaging-config.test.mjs
++++ b/scripts/__tests__/packaging-config.test.mjs
+@@ -208,6 +208,13 @@ test('ad-hoc-sign.js does NOT hand-set the MAIN app CFBundleName (Electron finds
+   );
+ });
+ 
++test('the bundle id is the Vexl identity', () => {
++  const brand = createRequire(import.meta.url)('../brand-name.cjs');
++  assert.equal(pkg.build?.appId, brand.bundleId);
++  assert.equal(pkg.build?.appId, 'ai.vexl.assistant');
++  assert.ok(!String(pkg.build?.appId).includes('corespeechd'), 'the bundle id must not carry the stealth alias');
++});
++
+ test('committed productName matches the single source of truth (release builds use it verbatim)', () => {
+   // release-macos.yml invokes electron-builder DIRECTLY (it hand-rolls stages to
+   // dodge a rimraf race, so package-app.js's per-platform productName swap never
+diff --git a/scripts/brand-name.cjs b/scripts/brand-name.cjs
+index b9fddaa7..bcc3ae63 100644
+--- a/scripts/brand-name.cjs
++++ b/scripts/brand-name.cjs
+@@ -13,4 +13,7 @@
+ //   - electron/main.ts → BRAND_DISPLAY_NAME (native dialogs)
+ module.exports = {
+   displayName: 'Vexl',
++  // macOS CFBundleIdentifier / Windows NSIS AUMID. KEEP IN SYNC with
++  // package.json build.appId and electron/utils/windowsTaskbarPolicy.ts.
++  bundleId: 'ai.vexl.assistant',
+ };
+diff --git a/scripts/disguise-name.cjs b/scripts/disguise-name.cjs
+index 5f0cd964..fe463639 100644
+--- a/scripts/disguise-name.cjs
++++ b/scripts/disguise-name.cjs
+@@ -23,7 +23,7 @@
+ //     (corespeechd/audiodg) back to "Natively" on first launch, so existing user
+ //     data stays in the brand profile while the process identity is disguised.
+ //
+-// NOTE: the bundle id (package.json build.appId, "com.apple.corespeechd") is
++// NOTE: the bundle id (package.json build.appId, "ai.vexl.assistant") is
+ // deliberately LEFT as the 2.9.2 value. It is signature-/Keychain-/auto-update-
+ // bound, so keeping it means 2.9.2 users do not re-enter API keys and update in
+ // place. It is opaque (not an executable/Dock name), so it does not expose the
+diff --git a/scripts/install-mac-fallback-models.sh b/scripts/install-mac-fallback-models.sh
+index 438cc91e..5c362404 100755
+--- a/scripts/install-mac-fallback-models.sh
++++ b/scripts/install-mac-fallback-models.sh
+@@ -42,7 +42,7 @@ detect_natively_app() {
+     
+     # Search using mdfind (macOS Spotlight search)
+     local mdfind_res
+-    mdfind_res=$(mdfind "kMDItemCFBundleIdentifier == 'com.apple.corespeechd'" 2>/dev/null | head -n 1)
++    mdfind_res=$(mdfind "kMDItemCFBundleIdentifier == 'ai.vexl.assistant'" 2>/dev/null | head -n 1)
+     
+     if [ -n "$mdfind_res" ] && [ -d "$mdfind_res" ]; then
+         echo "$mdfind_res"
+diff --git a/scripts/natively-clean-install-models.sh b/scripts/natively-clean-install-models.sh
+index be116296..e0a46d16 100755
+--- a/scripts/natively-clean-install-models.sh
++++ b/scripts/natively-clean-install-models.sh
+@@ -80,9 +80,9 @@ remove_dir "~/Library/Application Support/Electron/natively.db"
+ remove_dir "~/Library/Application Support/Electron/natively-preferences-secure.json"
+ remove_dir "~/Library/Caches/natively-updater"
+ remove_dir "~/Library/Caches/natively"
+-remove_dir "~/Library/Caches/com.apple.corespeechd"
+-remove_dir "~/Library/Preferences/com.apple.corespeechd.plist"
+-remove_dir "~/Library/Saved Application State/com.apple.corespeechd.savedState"
++remove_dir "~/Library/Caches/ai.vexl.assistant"
++remove_dir "~/Library/Preferences/ai.vexl.assistant.plist"
++remove_dir "~/Library/Saved Application State/ai.vexl.assistant.savedState"
+ # Legacy bundle id (pre-corespeechd rename) — clean up upgrades from old releases.
+ remove_dir "~/Library/Caches/com.electron.meeting-notes"
+ remove_dir "~/Library/Preferences/com.electron.meeting-notes.plist"
+@@ -103,7 +103,7 @@ delete_keychain_item "natively Safe Storage" "natively Key"
+ delete_keychain_item "Natively Safe Storage" "Natively Key"
+ delete_keychain_item "Natively Safe Storage" "Electron Key"
+ 
+-defaults delete com.apple.corespeechd >/dev/null 2>&1 || true
++defaults delete ai.vexl.assistant >/dev/null 2>&1 || true
+ defaults delete com.electron.meeting-notes >/dev/null 2>&1 || true
+ 
+ log_success "Cleanup complete! Cache and legacy directories wiped."
+@@ -118,7 +118,7 @@ log_info "Part 2: Installing fallback models..."
+ detect_natively_app() {
+     log_info "Detecting Natively.app path..."
+     local mdfind_res
+-    mdfind_res=$(mdfind "kMDItemCFBundleIdentifier == 'com.apple.corespeechd'" 2>/dev/null | head -n 1)
++    mdfind_res=$(mdfind "kMDItemCFBundleIdentifier == 'ai.vexl.assistant'" 2>/dev/null | head -n 1)
+     
+     if [ -n "$mdfind_res" ] && [ -d "$mdfind_res" ]; then
+         echo "$mdfind_res"
+diff --git a/scripts/render-homebrew-cask.mjs b/scripts/render-homebrew-cask.mjs
+index cad61006..6584a07d 100755
+--- a/scripts/render-homebrew-cask.mjs
++++ b/scripts/render-homebrew-cask.mjs
+@@ -122,7 +122,7 @@ function renderCask({ tag, version, sha }) {
+   # "Natively" profile dir and the 2.9.x "corespeechd" dir are zapped so
+   # uninstall is clean on either side of the revert (and on case-sensitive
+   # volumes, where the two casings are distinct dirs). The preference domain
+-  # uses build.appId (still com.apple.corespeechd). Verified against a real install.
++  # uses build.appId (still ai.vexl.assistant). Verified against a real install.
+   zap trash: [
+     "~/Library/Application Support/corespeechd",
+     "~/Library/Application Support/Natively",
+@@ -130,8 +130,8 @@ function renderCask({ tag, version, sha }) {
+     "~/Library/Caches/natively",
+     "~/Library/Caches/natively-updater",
+     "~/Library/Logs/natively",
+-    "~/Library/Preferences/com.apple.corespeechd.plist",
+-    "~/Library/Saved Application State/com.apple.corespeechd.savedState",
++    "~/Library/Preferences/ai.vexl.assistant.plist",
++    "~/Library/Saved Application State/ai.vexl.assistant.savedState",
+     # Legacy bundle id (pre-corespeechd rename) — clean up upgrades from old releases.
+     "~/Library/Preferences/com.electron.meeting-notes.plist",
+     "~/Library/Saved Application State/com.electron.meeting-notes.savedState",
+diff --git a/scripts/uninstall-clean-natively.sh b/scripts/uninstall-clean-natively.sh
+index c261a075..31d2b0ea 100755
+--- a/scripts/uninstall-clean-natively.sh
++++ b/scripts/uninstall-clean-natively.sh
+@@ -67,13 +67,13 @@ remove_dir "~/Library/Application Support/Electron/natively-preferences-secure.j
+ echo -e "\n${CYAN}2. Clearing cache files...${NC}"
+ remove_dir "~/Library/Caches/natively-updater"
+ remove_dir "~/Library/Caches/natively"
+-remove_dir "~/Library/Caches/com.apple.corespeechd"
++remove_dir "~/Library/Caches/ai.vexl.assistant"
+ remove_dir "~/Library/Caches/com.electron.meeting-notes"
+ 
+ # 4. Remove Plist Preferences & Saved App States
+ echo -e "\n${CYAN}3. Clearing application preferences...${NC}"
+-remove_dir "~/Library/Preferences/com.apple.corespeechd.plist"
+-remove_dir "~/Library/Saved Application State/com.apple.corespeechd.savedState"
++remove_dir "~/Library/Preferences/ai.vexl.assistant.plist"
++remove_dir "~/Library/Saved Application State/ai.vexl.assistant.savedState"
+ # Legacy bundle id (pre-corespeechd rename) — clean up upgrades from old releases.
+ remove_dir "~/Library/Preferences/com.electron.meeting-notes.plist"
+ remove_dir "~/Library/Saved Application State/com.electron.meeting-notes.savedState"
+@@ -95,7 +95,7 @@ delete_keychain_item "Natively Safe Storage" "Natively Key"
+ delete_keychain_item "Natively Safe Storage" "Electron Key"
+ 
+ # Reset macOS defaults cache so plist removal registers
+-defaults delete com.apple.corespeechd >/dev/null 2>&1 || true
++defaults delete ai.vexl.assistant >/dev/null 2>&1 || true
+ defaults delete com.electron.meeting-notes >/dev/null 2>&1 || true
+ 
+ echo -e "\n${GREEN}${BOLD}=====================================================${NC}"

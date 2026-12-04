@@ -1,0 +1,181 @@
+From fac3b555dd32c0c0ba609eae94677c03eecc94e3 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 03:45:08 -0500
+Subject: [PATCH 114/130] Per-channel IPC first-argument schemas; Windows
+ harness asserts WS_EX_NOACTIVATE
+
+---
+ CHANGELOG.md                                  |  4 ++--
+ docs/audit/2026-12-03-gates-round1.md         |  3 ++-
+ electron/ipcHandlers.ts                       | 15 ++++++++++---
+ .../__tests__/IpcSchemaValidation.test.mjs    | 15 ++++++++++++-
+ electron/utils/ipcSchemas.ts                  | 22 +++++++++++++++++++
+ tests/capture/windows-affinity.check.mjs      |  5 ++++-
+ 6 files changed, 56 insertions(+), 8 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 231ea1c6..733c3498 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,12 +5,12 @@
+ ### Added
+ 
+ - **Per-meeting AI budget** — `sessionTokenCap` (or `NATIVELY_SESSION_TOKEN_CAP`) caps the estimated tokens one meeting may spend. Once reached, automatic and manual AI calls are refused in the main process instead of billed. 0/unset keeps today's unlimited behavior; the ledger is readable over `get-session-budget`.
+-- **Zod IPC validation** — `set-model`, `open-external`, `set-setting` and every `*-api-key` setter parse their renderer argument with shared schemas (bounded model id; https / macOS-settings URL only; bounded key with no control characters) before the main process uses it.
++- **Zod IPC validation** — `set-model`, `open-external`, `set-setting`, the id/array channels and every `*-api-key` setter parse their renderer argument with shared schemas (bounded model id; https / macOS-settings URL only; bounded key with no control characters) before the main process uses it.
+ - **First-run BYOK path** — the welcome screen now offers “Use my own API keys”, which opens Settings › AI Providers and finishes onboarding, so a fresh install can be set up without a `.env` file or a plan.
+ - **macOS DMG verified** — built `corespeechd-3.2.1-x64.dmg`, mounted it as **Vexl**, confirmed the app inside is the stealth `corespeechd.app` with bundle id `ai.vexl.assistant`; the Windows workflow builds the `.exe` counterpart.
+ - **Packaged egress audit** — an Intel `.app` was packaged, identity-verified, booted under Rosetta with the egress ledger, and made 13 requests to only `localhost` (Ollama) and `api.natively.software`.
+ - **CI runs the OS harnesses** — the Windows matrix leg now executes `test:capture:win` (Win32 affinity/toolwindow flags) and both legs run `test:crash` (real BrowserWindow crash → restore), so gate 3/4 evidence is produced on every push instead of only locally.
+-- **Windows capture-affinity check** — `npm run test:capture:win` reads `GetWindowDisplayAffinity` back from the OS (protected 0x11/0x01, control/off 0) and verifies `WS_EX_TOOLWINDOW` on a skipTaskbar window; the Windows release workflow runs it on a real host.
++- **Windows capture-affinity check** — `npm run test:capture:win` reads `GetWindowDisplayAffinity` back from the OS (protected 0x11/0x01, control/off 0) and verifies `WS_EX_TOOLWINDOW` and `WS_EX_NOACTIVATE` on non-activating windows; the Windows release workflow runs it on a real host.
+ - **macOS stealth-state check** — `npm run test:stealth:mac` boots the real app in Undetectable mode and verifies from the OS side that it is an accessory app (no Dock tile, not in Cmd-Tab), that every window title is the stealth alias, and that no brand name leaks.
+ - **Windows installer workflow** — `.github/workflows/release-windows.yml` builds the NSIS setup and portable `.exe` on a Windows host; the macOS workflow already produces the signed, notarized DMG.
+ - **Vexl bundle id** — `build.appId` (and the Windows AUMID, TCC repair id and Homebrew zap paths) is now `ai.vexl.assistant`, no longer the `com.apple.corespeechd` stealth alias. Stored keys survive (safeStorage is keyed by app name); macOS may ask for screen/mic permission once more after the identifier change.
+diff --git a/docs/audit/2026-12-03-gates-round1.md b/docs/audit/2026-12-03-gates-round1.md
+index c1b1adae..d25f3ac6 100644
+--- a/docs/audit/2026-12-03-gates-round1.md
++++ b/docs/audit/2026-12-03-gates-round1.md
+@@ -72,7 +72,8 @@ push/PR, and by the Windows release workflow) creates a control
+ and a protected window, then reads the Win32 flag back with
+ `GetWindowDisplayAffinity`: protected must report `WDA_EXCLUDEFROMCAPTURE`
+ (0x11) or `WDA_MONITOR` (0x01), control/off must report 0, and a `skipTaskbar`
+-window must carry `WS_EX_TOOLWINDOW`. Pure parsing is covered by
++window must carry `WS_EX_TOOLWINDOW`, and a non-focusable window must carry
++`WS_EX_NOACTIVATE`. Pure parsing is covered by
+ `windowsAffinity` 3/3. This is the Windows half of gate 3; running it needs a
+ Windows host (the workflow does).
+ 
+diff --git a/electron/ipcHandlers.ts b/electron/ipcHandlers.ts
+index 6ee8e958..6cba3860 100644
+--- a/electron/ipcHandlers.ts
++++ b/electron/ipcHandlers.ts
+@@ -13,7 +13,7 @@ import { writeClipboardText } from './services/clipboardText';
+ import { startChatWebSearch } from './services/webSearch/chatWebSearch';
+ import { setOpenAtLogin, getOpenAtLogin } from './utils/windowsTaskbarPolicy';
+ import { normalizeMeetingSurface } from './utils/meetingSurface';
+-import { ApiKeyInputSchema, ExternalUrlSchema, ModelIdSchema, parseIpc, parseRendererSetting } from './utils/ipcSchemas';
++import { ApiKeyInputSchema, ExternalUrlSchema, IPC_FIRST_ARG_SCHEMAS, ModelIdSchema, parseFirstArg, parseIpc, parseRendererSetting } from './utils/ipcSchemas';
+ import { openInNotepadBlockReason, resumeBlockReason } from './services/meeting/meetingResume';
+ import { micSettingsUri } from '../src/lib/micPermissionPolicy.mjs';
+ import { resolveMacScreenStatus } from '../src/lib/permissionAttentionPolicy.mjs';
+@@ -414,7 +414,8 @@ export function initializeIpcHandlers(appState: AppState): void {
+     listener: (event: any, ...args: any[]) => Promise<any> | any,
+   ) => {
+     // One Zod gate for every provider/licence key setter: the first argument is
+-    // a bounded string ('' clears the key), never a blob or a non-string.
++    // a bounded string ('' clears the key), never a blob or a non-string. A
++    // small per-channel table covers the id/array arguments elsewhere.
+     const guarded = /-api-key$/.test(channel)
+       ? async (event: any, ...args: any[]) => {
+         const key = parseIpc(ApiKeyInputSchema, args[0]);
+@@ -424,7 +425,15 @@ export function initializeIpcHandlers(appState: AppState): void {
+         }
+         return listener(event, key, ...args.slice(1));
+       }
+-      : listener;
++      : async (event: any, ...args: any[]) => {
++        const first = parseFirstArg(channel, args[0]);
++        if (!first.ok) {
++          console.warn(`[IPC] ${channel}: invalid first argument refused`);
++          return { success: false, error: 'invalid_ipc_args' };
++        }
++        if (IPC_FIRST_ARG_SCHEMAS.has(channel)) args[0] = first.value;
++        return listener(event, ...args);
++      };
+     ipcMain.removeHandler(channel);
+     ipcMain.handle(channel, guarded);
+     registeredHandlers.set(channel, guarded);
+diff --git a/electron/services/__tests__/IpcSchemaValidation.test.mjs b/electron/services/__tests__/IpcSchemaValidation.test.mjs
+index eb0d5bb8..fee4580b 100644
+--- a/electron/services/__tests__/IpcSchemaValidation.test.mjs
++++ b/electron/services/__tests__/IpcSchemaValidation.test.mjs
+@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
+ 
+ const require = createRequire(import.meta.url);
+ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+-const { ExternalUrlSchema, ModelIdSchema, ApiKeySchema, ApiKeyInputSchema, parseRendererSetting, parseIpc } =
++const { ExternalUrlSchema, ModelIdSchema, ApiKeySchema, ApiKeyInputSchema, parseRendererSetting, parseFirstArg, parseIpc } =
+   require('../../../dist-electron/electron/utils/ipcSchemas.js');
+ 
+ describe('schemas', () => {
+@@ -53,6 +53,18 @@ describe('renderer settings', () => {
+   });
+ });
+ 
++describe('channel first arguments', () => {
++  test('ids and arrays are validated by channel', () => {
++    assert.deepEqual(parseFirstArg('delete-meeting', 'abc'), { ok: true, value: 'abc' });
++    assert.equal(parseFirstArg('delete-meeting', { id: 'abc' }).ok, false);
++    assert.equal(parseFirstArg('modes:set-active', null).ok, true);
++    assert.equal(parseFirstArg('set-disabled-providers', ['a', 'b']).ok, true);
++    assert.equal(parseFirstArg('set-disabled-providers', 'a').ok, false);
++    assert.equal(parseFirstArg('switch-to-custom-provider', '').ok, false);
++    assert.equal(parseFirstArg('a-channel-with-no-schema', { anything: true }).ok, true);
++  });
++});
++
+ describe('wiring', () => {
+   const ipc = fs.readFileSync(path.join(ROOT, 'electron/ipcHandlers.ts'), 'utf8');
+   test('set-model and open-external parse with the shared schemas', () => {
+@@ -63,6 +75,7 @@ describe('wiring', () => {
+     // Every *-api-key channel is guarded centrally, not per handler.
+     assert.match(ipc, /const guarded = \/-api-key\$\/\.test\(channel\)/);
+     assert.match(ipc, /parseIpc\(ApiKeyInputSchema, args\[0\]\)/);
++    assert.match(ipc, /parseFirstArg\(channel, args\[0\]\)/);
+     assert.match(ipc, /safeHandle\('open-external'[\s\S]{0,4000}shell\.openExternal\(tagged\.url\)/);
+   });
+ });
+diff --git a/electron/utils/ipcSchemas.ts b/electron/utils/ipcSchemas.ts
+index 1e0462ec..a84c3b41 100644
+--- a/electron/utils/ipcSchemas.ts
++++ b/electron/utils/ipcSchemas.ts
+@@ -58,3 +58,25 @@ export function parseRendererSetting(
+   const value = parseIpc(z.string().max(256), valueRaw);
+   return value === null ? null : { key, value };
+ }
++
++/**
++ * Channels whose FIRST renderer argument has a strict shape. The central
++ * safeHandle guard parses it before the handler runs, so a renderer bug cannot
++ * hand the main process an object where an id/array belongs.
++ */
++export const IPC_FIRST_ARG_SCHEMAS = new Map<string, z.ZodTypeAny>([
++  ['delete-meeting', z.string().min(1).max(128)],
++  ['modes:set-active', z.string().min(1).max(128).nullable()],
++  ['switch-to-custom-provider', z.string().min(1).max(128)],
++  ['switch-to-ollama', z.string().max(256).optional()],
++  ['set-disabled-providers', z.array(z.string().max(128)).max(100)],
++  ['set-cloud-enabled-models', z.string().min(1).max(128)],
++]);
++
++/** Parse the registered first argument; null means "refuse this call". */
++export function parseFirstArg(channel: string, value: unknown): { ok: boolean; value?: unknown } {
++  const schema = IPC_FIRST_ARG_SCHEMAS.get(channel);
++  if (!schema) return { ok: true, value };
++  const result = schema.safeParse(value);
++  return result.success ? { ok: true, value: result.data } : { ok: false };
++}
+diff --git a/tests/capture/windows-affinity.check.mjs b/tests/capture/windows-affinity.check.mjs
+index db71a49b..df45cc9a 100644
+--- a/tests/capture/windows-affinity.check.mjs
++++ b/tests/capture/windows-affinity.check.mjs
+@@ -74,6 +74,9 @@ async function run() {
+     if (!isCaptureExcluded(protectedProbe.affinity)) errors.push(`protected affinity ${protectedProbe.affinity}, want 0x11/0x01`);
+     if (!protectedProbe.hasToolWindow) errors.push('skipTaskbar window lacks WS_EX_TOOLWINDOW');
+     if (!controlProbe.hasToolWindow) errors.push('control skipTaskbar window lacks WS_EX_TOOLWINDOW');
++    // focusable:false must mean the window never activates (Alt+Tab / focus theft).
++    if (!protectedProbe.hasNoActivate) errors.push('non-focusable window lacks WS_EX_NOACTIVATE');
++    if (!controlProbe.hasNoActivate) errors.push('control non-focusable window lacks WS_EX_NOACTIVATE');
+     console.log(`control affinity=0x${controlProbe.affinity.toString(16)} ex=0x${controlProbe.exstyle.toString(16)}`);
+     console.log(`protected affinity=0x${protectedProbe.affinity.toString(16)} ex=0x${protectedProbe.exstyle.toString(16)}`);
+ 
+@@ -88,7 +91,7 @@ async function run() {
+       app.exit(1);
+       return;
+     }
+-    console.log('PASS: setContentProtection sets WDA_EXCLUDEFROMCAPTURE; skipTaskbar sets WS_EX_TOOLWINDOW.');
++    console.log('PASS: setContentProtection sets WDA_EXCLUDEFROMCAPTURE; skipTaskbar sets WS_EX_TOOLWINDOW; focusable:false sets WS_EX_NOACTIVATE.');
+     app.exit(0);
+   } catch (e) {
+     console.error('INCONCLUSIVE:', e?.stack || e);

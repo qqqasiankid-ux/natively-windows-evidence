@@ -1,0 +1,215 @@
+From 79f34b43a59dfb5f4d164fedbc16bbb6a132c930 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 14:46:24 -0500
+Subject: [PATCH 058/130] Hindsight auto-start: the bash launcher is
+ POSIX-only; win32/unsupported platforms fail up front with a typed
+ HindsightLauncherUnsupportedError instead of spawn ENOENT (platform injected,
+ darwin/linux unchanged)
+
+---
+ electron/services/HindsightManager.ts         |  30 ++++-
+ ...ndsightLauncherPlatform2026_12_03.test.mjs | 110 ++++++++++++++++++
+ .../__tests__/HindsightManager.test.mjs       |   6 +-
+ 3 files changed, 142 insertions(+), 4 deletions(-)
+ create mode 100644 electron/services/__tests__/HindsightLauncherPlatform2026_12_03.test.mjs
+
+diff --git a/electron/services/HindsightManager.ts b/electron/services/HindsightManager.ts
+index dd7c81e3..1d14f254 100644
+--- a/electron/services/HindsightManager.ts
++++ b/electron/services/HindsightManager.ts
+@@ -64,6 +64,29 @@ function isLocalTarget(rawUrl: string | undefined | null): boolean {
+   }
+ }
+ 
++/**
++ * The launcher is scripts/hindsight-start.sh, a POSIX bash script (python probing at
++ * Homebrew/framework paths, `exec`), and `scripts/` is not bundled in packaged builds, so
++ * only a source checkout reaches it. On Windows `bash` is missing (opaque spawn ENOENT) or
++ * WSL's bash.exe (cannot read a Windows path); fail early with a reason the banner can show.
++ */
++export class HindsightLauncherUnsupportedError extends Error {
++  readonly code = 'HINDSIGHT_LAUNCHER_UNSUPPORTED';
++  constructor(readonly platform: NodeJS.Platform) {
++    super(platform === 'win32'
++      ? 'Hindsight auto-start is not available on Windows: its launcher is a bash script. '
++        + 'Run a Hindsight server yourself (pip install hindsight-all) and set its URL in Settings.'
++      : `Hindsight auto-start is not supported on ${platform}: its launcher is a bash script.`);
++    this.name = 'HindsightLauncherUnsupportedError';
++  }
++}
++
++/** How to run the bundled launcher on `platform` (injected so both branches are testable). */
++export function launcherCommand(platform: NodeJS.Platform, script: string): { command: string; args: string[] } {
++  if (platform === 'darwin' || platform === 'linux') return { command: 'bash', args: [script] };
++  throw new HindsightLauncherUnsupportedError(platform);
++}
++
+ export class HindsightManager {
+   private static instance: HindsightManager | null = null;
+   static getInstance(): HindsightManager {
+@@ -775,20 +798,21 @@ export class HindsightManager {
+ 
+   /** Spawn the verified bundled launcher only. Degrades gracefully when the script
+    *  is missing or the process fails to start — the app stays up. */
+-  private spawnServer(): void {
++  private spawnServer(platform: NodeJS.Platform = process.platform): void {
+     try {
+       const { spawn } = require('child_process') as typeof import('child_process');
+       const launcherPath = this.locateLauncherScript();
+       if (!launcherPath) {
+         throw new Error('Hindsight launcher not found');
+       }
++      const launcher = launcherCommand(platform, launcherPath);
+       this.isAppManaged = true;
+       // detached:true on POSIX puts the server in its OWN process group, so on quit we can
+       // synchronously kill the WHOLE tree (Python + embedded Postgres workers, which
+       // re-parent/daemonize) with one `process.kill(-pid)` inside before-quit — tree-kill
+       // is async and the app can exit before it finishes, orphaning Postgres. (Windows has
+       // no process groups; we fall back to taskkill /T in stopSync.)
+-      const isWin = process.platform === 'win32';
++      const isWin = platform === 'win32';
+       // cwd: the directory CONTAINING scripts/ (the project root) so the launcher's
+       // internal relative calls (`node scripts/hindsight-llm-config.mjs`) resolve. The script
+       // itself also cd's to its own ../, so this is belt-and-braces; fall back to cwd().
+@@ -832,7 +856,7 @@ export class HindsightManager {
+       };
+       // bash + the absolute path locateLauncherScript() just confirmed. No shell,
+       // so the path is one argument and cannot be a command string.
+-      this.serverProcess = spawn('bash', [launcherPath], { ...spawnOpts, shell: false });
++      this.serverProcess = spawn(launcher.command, launcher.args, { ...spawnOpts, shell: false });
+       // The parent no longer needs the fd once the child owns it.
+       if (outFd !== null) { try { require('fs').closeSync(outFd); } catch { /* noop */ } }
+       // Persist the app-managed root PID so the next launch can reap the process
+diff --git a/electron/services/__tests__/HindsightLauncherPlatform2026_12_03.test.mjs b/electron/services/__tests__/HindsightLauncherPlatform2026_12_03.test.mjs
+new file mode 100644
+index 00000000..e6d4c4e9
+--- /dev/null
++++ b/electron/services/__tests__/HindsightLauncherPlatform2026_12_03.test.mjs
+@@ -0,0 +1,110 @@
++// HindsightManager.spawnServer launches scripts/hindsight-start.sh with `bash`.
++// That script is POSIX-only (bash, `command -v`, python3 probing at /opt/homebrew
++// and /Library/Frameworks, `exec`), and `scripts/` is not in the packaged build's
++// `files`, so only a source checkout ever reaches it. On Windows `bash` is either
++// missing (spawn ENOENT, an opaque "failed to start server") or WSL's bash.exe,
++// which cannot read a Windows path. Windows now fails up front with a typed,
++// explained error instead.
++//
++// The platform is injected (launcherCommand(platform, ...) / spawnServer(platform));
++// process.platform is never touched.
++import { test, describe, before, after } from 'node:test';
++import assert from 'node:assert/strict';
++import { createRequire } from 'node:module';
++import path from 'node:path';
++import fs from 'node:fs';
++import os from 'node:os';
++import childProcess from 'node:child_process';
++
++const require = createRequire(import.meta.url);
++const Mod = (await import('node:module')).default;
++const origResolve = Mod._resolveFilename;
++const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'hindsight-launcher-'));
++require.cache['electron-stub'] = {
++  id: 'electron-stub', filename: 'electron-stub', loaded: true,
++  exports: {
++    app: { isReady: () => true, getPath: () => userData, getAppPath: () => process.cwd() },
++    BrowserWindow: { getAllWindows: () => [] },
++  },
++};
++Mod._resolveFilename = function (req, ...rest) {
++  if (req === 'electron') return 'electron-stub';
++  return origResolve.call(this, req, ...rest);
++};
++
++const mod = await import('../../../dist-electron/electron/services/HindsightManager.js');
++const { HindsightManager, launcherCommand, HindsightLauncherUnsupportedError } = mod;
++
++describe('launcherCommand (pure, platform injected)', () => {
++  test('darwin and linux run the launcher with bash and array args', () => {
++    for (const platform of ['darwin', 'linux']) {
++      assert.deepEqual(launcherCommand(platform, '/opt/my app/scripts/hindsight-start.sh'), {
++        command: 'bash', args: ['/opt/my app/scripts/hindsight-start.sh'],
++      });
++    }
++  });
++
++  for (const platform of ['win32', 'freebsd', 'aix']) {
++    test(`${platform}: typed error, no command`, () => {
++      assert.throws(
++        () => launcherCommand(platform, 'C:\\app\\scripts\\hindsight-start.sh'),
++        (err) => err instanceof HindsightLauncherUnsupportedError
++          && err instanceof Error
++          && err.code === 'HINDSIGHT_LAUNCHER_UNSUPPORTED'
++          && err.platform === platform,
++      );
++    });
++  }
++
++  test('the Windows message says what to do instead, not "ENOENT"', () => {
++    try { launcherCommand('win32', 'x'); assert.fail('should throw'); } catch (e) {
++      assert.match(e.message, /Windows/);
++      assert.match(e.message, /bash/i);
++      assert.match(e.message, /pip install hindsight-all|running server|Settings/i);
++      assert.doesNotMatch(e.message, /ENOENT/);
++    }
++  });
++});
++
++describe('spawnServer wiring', () => {
++  const realSpawn = childProcess.spawn;
++  let calls;
++  before(() => {
++    childProcess.spawn = (...args) => {
++      calls.push(args);
++      return { pid: undefined, unref() {}, on() {}, once() {} };
++    };
++  });
++  after(() => { childProcess.spawn = realSpawn; });
++
++  const fresh = () => {
++    calls = [];
++    delete globalThis.__nativelyHindsightManagerV1__;
++    return HindsightManager.getInstance();
++  };
++
++  test('win32: nothing is spawned; the status carries the typed reason', () => {
++    const hm = fresh();
++    hm.spawnServer('win32');
++    assert.equal(calls.length, 0, 'must not attempt to run bash on Windows');
++    assert.equal(hm.serverProcess, null);
++    assert.equal(hm.isAppManaged, false);
++    const status = hm.getLastStatus();
++    assert.equal(status.state, 'spawn-failed');
++    assert.match(status.reason, /Windows/);
++    assert.doesNotMatch(status.reason, /ENOENT/);
++  });
++
++  test('darwin: still bash <launcher>, no shell, own process group', () => {
++    const hm = fresh();
++    hm.spawnServer('darwin');
++    assert.equal(calls.length, 1);
++    const [command, args, opts] = calls[0];
++    assert.equal(command, 'bash');
++    assert.equal(args.length, 1);
++    assert.ok(args[0].endsWith(path.join('scripts', 'hindsight-start.sh')));
++    assert.equal(opts.shell, false);
++    assert.equal(opts.detached, true);
++    hm.isAppManaged = false;
++  });
++});
+diff --git a/electron/services/__tests__/HindsightManager.test.mjs b/electron/services/__tests__/HindsightManager.test.mjs
+index f7fca6b7..fee15c51 100644
+--- a/electron/services/__tests__/HindsightManager.test.mjs
++++ b/electron/services/__tests__/HindsightManager.test.mjs
+@@ -572,7 +572,11 @@ describe('HindsightManager — round-7 regression suite', () => {
+     assert.equal(manager.includes('HINDSIGHT_SERVER_COMMAND'), false);
+     assert.equal(manager.includes('shell: true'), false);
+     assert.match(manager, /const launcherPath = this\.locateLauncherScript\(\);\s*if \(!launcherPath\) \{\s*throw new Error\('Hindsight launcher not found'\);/);
+-    assert.match(manager, /spawn\('bash', \[launcherPath\], \{ \.\.\.spawnOpts, shell: false \}\)/);
++    // The launcher path is the ONLY argument, on a platform that can run it (see
++    // HindsightLauncherPlatform2026_12_03.test.mjs for the behaviour).
++    assert.match(manager, /const launcher = launcherCommand\(platform, launcherPath\);/);
++    assert.match(manager, /return \{ command: 'bash', args: \[script\] \};/);
++    assert.match(manager, /spawn\(launcher\.command, launcher\.args, \{ \.\.\.spawnOpts, shell: false \}\)/);
+     const setStart = ipc.indexOf("safeHandle('hindsight-config:set'");
+     const setEnd = ipc.indexOf("safeHandle('hindsight-config:test'", setStart);
+     const handler = ipc.slice(setStart, setEnd);

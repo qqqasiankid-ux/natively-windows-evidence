@@ -1,0 +1,112 @@
+From 31c411f7f8fe89e167ca2c1a1a06c8e7cfb41d0d Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 14:00:35 -0500
+Subject: [PATCH 042/130] Send the newest of several captures of the same
+ unchanged screen once (answer, code-hint, brainstorm); formula images exempt
+
+---
+ electron/ipcHandlers.ts                       | 32 ++++++++++++++++
+ ...ateScreenCollapseWiring2026_12_03.test.mjs | 37 +++++++++++++++++++
+ 2 files changed, 69 insertions(+)
+ create mode 100644 electron/services/__tests__/DuplicateScreenCollapseWiring2026_12_03.test.mjs
+
+diff --git a/electron/ipcHandlers.ts b/electron/ipcHandlers.ts
+index 9d54ac98..e73816b5 100644
+--- a/electron/ipcHandlers.ts
++++ b/electron/ipcHandlers.ts
+@@ -17792,6 +17792,11 @@ export function initializeIpcHandlers(appState: AppState): void {
+             }
+             validatedImagePaths!.push(imagePath);
+           }
++          // Same unchanged screen captured more than once: send (and record) the newest only.
++          if (validatedImagePaths!.length > 1) {
++            const collapsed = await dropDuplicateScreens(validatedImagePaths!, 'generate-what-to-say');
++            validatedImagePaths!.splice(0, validatedImagePaths!.length, ...collapsed);
++          }
+ 
+           // Vision-first: run the ScreenUnderstandingService so the image is hashed, optimized,
+           // and routed through the vision provider fallback chain. The structured result becomes
+@@ -18119,6 +18124,32 @@ export function initializeIpcHandlers(appState: AppState): void {
+     }, (r: any) => !r || r.clarification === null || r.clarification === undefined);
+   });
+ 
++  /**
++   * Of several attached screenshots, send the NEWEST of each group that shows the same unchanged
++   * screen (services/screen/FrameChangeGate.ts): a user who presses the capture key three times on
++   * one screen must not pay for three copies of it. Strict thresholds; anything that is not a
++   * decodable image, and the extension's formula images (distinct by construction), always stays.
++   * Never throws; on any doubt the list comes back unchanged.
++   */
++  async function dropDuplicateScreens(paths: string[], label: string): Promise<string[]> {
++    if (!Array.isArray(paths) || paths.length < 2) return paths;
++    try {
++      const { collapseNearDuplicateFrames } = require('./services/screen/FrameChangeGate') as typeof import('./services/screen/FrameChangeGate');
++      const { FORMULA_IMAGE_PREFIX } = require('./services/formulaScreenshotHandoff') as typeof import('./services/formulaScreenshotHandoff');
++      const isFormula = (p: string) => path.basename(p).startsWith(FORMULA_IMAGE_PREFIX);
++      const { kept, dropped } = await collapseNearDuplicateFrames(paths.filter((p) => !isFormula(p)));
++      if (dropped.length === 0) return paths;
++      const keep = new Set(kept);
++      console.log(`[IPC] ${label}: ${dropped.length} duplicate screenshot(s) of the same screen not sent`, {
++        sent: kept.length,
++        reasons: dropped.map((d) => d.reason),
++      });
++      return paths.filter((p) => isFormula(p) || keep.has(p));
++    } catch {
++      return paths;
++    }
++  }
++
+   // Shared helper: validate, then run images through the vision-first ImageOptimizer
+   // so downstream provider calls send compressed JPEG payloads instead of raw retina PNGs.
+   // Falls back to the original paths if optimization fails — image input is more important
+@@ -18129,6 +18160,7 @@ export function initializeIpcHandlers(appState: AppState): void {
+     profile: 'fast' | 'balanced' | 'technical' | 'best' = 'technical',
+   ): Promise<string[]> {
+     if (paths.length === 0) return paths;
++    paths = await dropDuplicateScreens(paths, handlerLabel);
+     try {
+       const { getImageOptimizer } = require('./services/screen/ImageOptimizer');
+       const optimizer = getImageOptimizer();
+diff --git a/electron/services/__tests__/DuplicateScreenCollapseWiring2026_12_03.test.mjs b/electron/services/__tests__/DuplicateScreenCollapseWiring2026_12_03.test.mjs
+new file mode 100644
+index 00000000..a812cd0a
+--- /dev/null
++++ b/electron/services/__tests__/DuplicateScreenCollapseWiring2026_12_03.test.mjs
+@@ -0,0 +1,37 @@
++// The within-request duplicate-screenshot collapse (services/screen/FrameChangeGate.ts) is wired into the
++// paths that send several attachments to a model: the answer handler (generate-what-to-say) and the shared
++// vision helper behind code-hint / brainstorm. Source-pinned, like the neighbouring IPC wiring tests; the
++// behaviour itself is covered by FrameChangeGate.test.mjs and the replay benchmark.
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++
++const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
++const ipc = fs.readFileSync(path.join(root, 'electron/ipcHandlers.ts'), 'utf8');
++
++test('the helper never touches the extension formula images and never throws', () => {
++  const start = ipc.indexOf('async function dropDuplicateScreens(');
++  assert.ok(start > 0);
++  const body = ipc.slice(start, ipc.indexOf('async function optimizeImagesForVision(', start));
++  assert.match(body, /FORMULA_IMAGE_PREFIX/);
++  assert.match(body, /collapseNearDuplicateFrames/);
++  assert.match(body, /catch\s*\{\s*return paths;/);
++});
++
++test('generate-what-to-say collapses the validated paths BEFORE the pre-pass / answer / record read them', () => {
++  const handler = ipc.indexOf("\n    'generate-what-to-say',");
++  assert.ok(handler > 0);
++  const collapse = ipc.indexOf("dropDuplicateScreens(validatedImagePaths!, 'generate-what-to-say')", handler);
++  const prepass = ipc.indexOf('getScreenUnderstandingService', handler);
++  const answer = ipc.indexOf('runWhatShouldISay(', handler);
++  assert.ok(collapse > handler, 'collapse is wired');
++  assert.ok(collapse < prepass && collapse < answer, 'and runs before any consumer of the paths');
++});
++
++test('code-hint and brainstorm share optimizeImagesForVision, which collapses first', () => {
++  const start = ipc.indexOf('async function optimizeImagesForVision(');
++  const head = ipc.slice(start, start + 600);
++  assert.match(head, /paths = await dropDuplicateScreens\(paths, handlerLabel\)/);
++});

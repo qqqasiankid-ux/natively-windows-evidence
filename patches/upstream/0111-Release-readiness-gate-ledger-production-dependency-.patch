@@ -1,0 +1,24 @@
+From 0b7f3a96c938961d30c55aea047fad8e621ad726 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 03:08:05 -0500
+Subject: [PATCH 111/130] Release-readiness gate ledger; production dependency
+ audit script
+
+---
+ package.json | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/package.json b/package.json
+index f68ecf69..1b432e72 100644
+--- a/package.json
++++ b/package.json
+@@ -147,7 +147,8 @@
+     "test:crash": "cross-env NATIVELY_CORE_SMOKE=1 npm run build:electron && node scripts/run-electron-check.mjs tests/crash/crash-restore.check.mjs",
+     "audit:egress": "node scripts/audit-runtime-egress.mjs",
+     "test:stealth:mac": "node scripts/verify-macos-stealth.mjs --seconds=60",
+-    "test:capture:win": "cross-env NATIVELY_CORE_SMOKE=1 npm run build:electron && node scripts/run-electron-check.mjs tests/capture/windows-affinity.check.mjs"
++    "test:capture:win": "cross-env NATIVELY_CORE_SMOKE=1 npm run build:electron && node scripts/run-electron-check.mjs tests/capture/windows-affinity.check.mjs",
++    "verify:audit": "npm audit --omit=dev"
+   },
+   "build": {
+     "generateUpdatesFilesForAllChannels": true,

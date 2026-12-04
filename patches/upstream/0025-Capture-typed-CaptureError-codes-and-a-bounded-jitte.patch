@@ -1,0 +1,419 @@
+From fdee70ab955f4966139949deb43efccf7cd392b0 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:29:44 -0500
+Subject: [PATCH 025/130] Capture: typed CaptureError codes and a bounded,
+ jittered retry when the OS has no frame yet (empty source list / empty
+ thumbnail); permission and hard errors are never retried
+
+---
+ electron/ScreenshotHelper.ts                  | 222 +++++++++++-------
+ .../CaptureRetryFaultInjection.test.mjs       | 128 ++++++++++
+ 2 files changed, 267 insertions(+), 83 deletions(-)
+ create mode 100644 electron/services/__tests__/CaptureRetryFaultInjection.test.mjs
+
+diff --git a/electron/ScreenshotHelper.ts b/electron/ScreenshotHelper.ts
+index 087bdbf8..4eabd607 100644
+--- a/electron/ScreenshotHelper.ts
++++ b/electron/ScreenshotHelper.ts
+@@ -10,6 +10,37 @@ import { exec as execShell } from "child_process"
+ import { FORMULA_IMAGE_PREFIX } from "./services/formulaScreenshotHandoff"
+ import { secureWipeFile, secureWipeFileSync, zeroBuffer } from "./services/secureWipe"
+ import { putVolatileImage, imageExists, readImageBytes, statImage } from "./services/screen/volatileImages"
++import { retryWithBackoff } from "./utils/retry"
++
++/**
++ * Why a capture failed, as data. The messages are unchanged (the renderer and
++ * the IPC layer match on some of them); `code` lets callers branch without
++ * parsing prose, and `retryable` marks the only failures worth another try:
++ * the OS handed back nothing YET (a display waking, a mode switch), as opposed
++ * to a permission or a selection that will fail identically next time.
++ */
++export type CaptureErrorCode =
++  | 'PERMISSION_DENIED' | 'PERMISSION_RESTRICTED' | 'PERMISSION_NOT_DETERMINED'
++  | 'NO_SOURCES' | 'EMPTY_FRAME' | 'REGION_INVALID' | 'CAPTURE_FAILED' | 'STORE_FAILED'
++export class CaptureError extends Error {
++  constructor(
++    public readonly code: CaptureErrorCode,
++    message: string,
++    public readonly retryable = false,
++    options?: { cause?: unknown },
++  ) {
++    super(message, options)
++    this.name = 'CaptureError'
++  }
++}
++
++/** The OS returned a frame with no pixels (Electron reports it via isEmpty()). */
++const isEmptyThumbnail = (img: { isEmpty?: () => boolean } | undefined): boolean =>
++  !img || (typeof img.isEmpty === 'function' && img.isEmpty())
++
++/** Bounded: 3 tries, ~100 ms then ~200 ms (jittered), never more than ~0.5 s of waiting. */
++const FRAME_ACQUIRE_RETRY = { maxAttempts: 3, baseMs: 100, maxMs: 500 } as const
++const retryableCapture = (err: unknown): boolean => err instanceof CaptureError && err.retryable
+ 
+ // Module-level: promisified shell exec created once per process lifetime.
+ // Uses the shell-capable exec variant (not execFile) because Linux screenshot
+@@ -46,12 +77,12 @@ function assertScreenRecordingPermission(): void {
+     case 'granted':
+       return;
+     case 'denied':
+-      throw new Error(
++      throw new CaptureError('PERMISSION_DENIED',
+         'Screen Recording permission is denied. Enable it in System Settings > ' +
+         'Privacy & Security > Screen Recording, then restart Natively.'
+       );
+     case 'restricted':
+-      throw new Error(
++      throw new CaptureError('PERMISSION_RESTRICTED',
+         'Screen Recording is restricted by a device policy (MDM or parental controls). ' +
+         'Contact your administrator to allow screen capture.'
+       );
+@@ -60,7 +91,7 @@ function assertScreenRecordingPermission(): void {
+       // If we land here it means the prompt was cancelled/failed — a second
+       // getSources() call without a focused window will create a worse UX (dialog
+       // appears behind other apps on macOS Sequoia). Tell the user to restart instead.
+-      throw new Error(
++      throw new CaptureError('PERMISSION_NOT_DETERMINED',
+         'Screen Recording permission has not been granted yet. ' +
+         'Please restart Natively — you will be prompted to grant access on next launch.'
+       );
+@@ -230,10 +261,21 @@ async function getDisplaysIntersectingSelection(
+   }
+ 
+   try {
+-    sources = await desktopCapturer.getSources({
+-      types: ['screen'],
+-      thumbnailSize: { width: maxWidth, height: maxHeight }
+-    });
++    // Same bounded retry as the single-display path: an empty list or an empty
++    // frame is the OS not being ready yet; anything else is thrown straight through.
++    sources = await retryWithBackoff(async () => {
++      const got = await desktopCapturer.getSources({
++        types: ['screen'],
++        thumbnailSize: { width: maxWidth, height: maxHeight }
++      });
++      if (got.length === 0) {
++        throw new CaptureError('NO_SOURCES', 'No screen sources available. Please ensure at least one display is connected.', true);
++      }
++      if (got.some((src) => isEmptyThumbnail(src.thumbnail))) {
++        throw new CaptureError('EMPTY_FRAME', 'The screen capture returned an empty frame.', true);
++      }
++      return got;
++    }, { ...FRAME_ACQUIRE_RETRY, shouldRetry: retryableCapture });
+   } catch (error) {
+     console.error('[ScreenshotHelper] Failed to get desktop sources:', error);
+     throw error;
+@@ -559,89 +601,103 @@ export class ScreenshotHelper {
+     
+     console.log(`[ScreenshotHelper] Target display bounds: ${JSON.stringify(displayBounds)}, scale: ${scaleFactor}`);
+     
+-    let sources: Electron.DesktopCapturerSource[];
++    // Asking the OS for the display's frame is the one step that can fail for a
++    // reason that clears on its own (a display just woke, a mode switch is in
++    // flight, the compositor has no frame yet): empty source list / empty
++    // thumbnail. Those, and only those, are retried — bounded, jittered.
++    // Permission failures and a bad selection are thrown straight through.
++    const selectedSource = await retryWithBackoff(async () => {
++      let sources: Electron.DesktopCapturerSource[];
+ 
+-    try {
+-      // thumbnailSize: request the display's LOGICAL resolution as a latency hint.
+-      // Requesting w×scaleFactor would force Electron to decode a 2×–3× larger
+-      // texture (e.g. 5120×3200 on a Retina 2× display) in a blocking main-thread
+-      // call, adding 50–200ms with zero quality benefit since we immediately write
+-      // the result to PNG.
+-      //
+-      // IMPORTANT: the actual pixel size of the returned thumbnail is NOT guaranteed
+-      // to equal what we request, and whether Electron returns a 1× (logical) or a
+-      // native-2×/3× image is a version- and OS-dependent behaviour. Do NOT assume a
+-      // density here. The crop math below reads image.getSize() and derives the ratio
+-      // from the real returned size (via computeThumbnailCrop), so it is correct for
+-      // either case. (Assuming native pixels + multiplying by scaleFactor is exactly
+-      // the latent bug that turned right/bottom selections into full-screen captures.)
+-      const thumbnailSize = {
+-        width: displayBounds.width,
+-        height: displayBounds.height
+-      };
+-
+-      sources = await desktopCapturer.getSources({
+-        types: ['screen'],
+-        thumbnailSize
+-      });
+-      console.log(`[ScreenshotHelper] Found ${sources.length} screen source(s)`);
+-    } catch (error) {
+-      console.error('[ScreenshotHelper] desktopCapturer.getSources failed:', error);
+-      // Handle specific error types
+-      if ((error as NodeJS.ErrnoException).name === 'NotAllowedError') {
+-        // Only macOS has a TCC-style Screen Recording permission pane.
+-        // On Windows/Linux NotAllowedError from desktopCapturer typically
+-        // means the compositor refused the request — not a user-fixable
+-        // OS permission — so we surface a platform-neutral message.
+-        throw new Error(
++      try {
++        // thumbnailSize: request the display's LOGICAL resolution as a latency hint.
++        // Requesting w×scaleFactor would force Electron to decode a 2×–3× larger
++        // texture (e.g. 5120×3200 on a Retina 2× display) in a blocking main-thread
++        // call, adding 50–200ms with zero quality benefit since we immediately write
++        // the result to PNG.
++        //
++        // IMPORTANT: the actual pixel size of the returned thumbnail is NOT guaranteed
++        // to equal what we request, and whether Electron returns a 1× (logical) or a
++        // native-2×/3× image is a version- and OS-dependent behaviour. Do NOT assume a
++        // density here. The crop math below reads image.getSize() and derives the ratio
++        // from the real returned size (via computeThumbnailCrop), so it is correct for
++        // either case. (Assuming native pixels + multiplying by scaleFactor is exactly
++        // the latent bug that turned right/bottom selections into full-screen captures.)
++        const thumbnailSize = {
++          width: displayBounds.width,
++          height: displayBounds.height
++        };
++
++        sources = await desktopCapturer.getSources({
++          types: ['screen'],
++          thumbnailSize
++        });
++        console.log(`[ScreenshotHelper] Found ${sources.length} screen source(s)`);
++      } catch (error) {
++        console.error('[ScreenshotHelper] desktopCapturer.getSources failed:', error);
++        // Handle specific error types
++        if ((error as NodeJS.ErrnoException).name === 'NotAllowedError') {
++          // Only macOS has a TCC-style Screen Recording permission pane.
++          // On Windows/Linux NotAllowedError from desktopCapturer typically
++          // means the compositor refused the request — not a user-fixable
++          // OS permission — so we surface a platform-neutral message.
++          throw new CaptureError('PERMISSION_DENIED',
++            process.platform === 'darwin'
++              ? 'Screen capture permission denied. Please grant screen recording permission in System Settings > Privacy & Security > Screen Recording.'
++              : 'Screen capture permission denied by the OS. Please try again or restart Natively.'
++          );
++        }
++        if ((error as NodeJS.ErrnoException).name === 'NotFoundError') {
++          throw new CaptureError('NO_SOURCES', 'No screen sources available. Please ensure at least one display is connected.', true);
++        }
++        throw new CaptureError('CAPTURE_FAILED', `Failed to capture screen: ${(error as Error).message}`, false, { cause: error });
++      }
++
++      if (sources.length === 0) {
++        console.error('[ScreenshotHelper] No screen sources found');
++        throw new CaptureError('NO_SOURCES',
+           process.platform === 'darwin'
+-            ? 'Screen capture permission denied. Please grant screen recording permission in System Settings > Privacy & Security > Screen Recording.'
+-            : 'Screen capture permission denied by the OS. Please try again or restart Natively.'
++            ? 'No screen sources available. Check screen recording permissions in System Settings > Privacy & Security > Screen Recording.'
++            : 'No screen sources available. Please ensure at least one display is connected.',
++          true
+         );
+       }
+-      if ((error as NodeJS.ErrnoException).name === 'NotFoundError') {
+-        throw new Error('No screen sources available. Please ensure at least one display is connected.');
+-      }
+-      throw new Error(`Failed to capture screen: ${(error as Error).message}`);
+-    }
+-
+-    if (sources.length === 0) {
+-      console.error('[ScreenshotHelper] No screen sources found');
+-      throw new Error(
+-        process.platform === 'darwin'
+-          ? 'No screen sources available. Check screen recording permissions in System Settings > Privacy & Security > Screen Recording.'
+-          : 'No screen sources available. Please ensure at least one display is connected.'
+-      );
+-    }
+ 
+-    // Find the source matching our target display using reliable display_id mapping
+-    const targetDisplayId = targetDisplay.id.toString();
+-    let selectedSource: Electron.DesktopCapturerSource | null = null;
+-    
+-    // Build a map of sources by display_id (same logic as in getDisplaysIntersectingSelection)
+-    for (const source of sources) {
+-      if ('display_id' in source && source.display_id) {
+-        console.log(`[ScreenshotHelper] Source: ${source.name}, display_id: ${source.display_id}`);
+-        if (source.display_id === targetDisplayId) {
+-          selectedSource = source;
+-          console.log(`[ScreenshotHelper] Matched source by display_id: ${source.display_id}`);
++      // Find the source matching our target display using reliable display_id mapping
++      const targetDisplayId = targetDisplay.id.toString();
++      let selectedSource: Electron.DesktopCapturerSource | null = null;
++      
++      // Build a map of sources by display_id (same logic as in getDisplaysIntersectingSelection)
++      for (const source of sources) {
++        if ('display_id' in source && source.display_id) {
++          console.log(`[ScreenshotHelper] Source: ${source.name}, display_id: ${source.display_id}`);
++          if (source.display_id === targetDisplayId) {
++            selectedSource = source;
++            console.log(`[ScreenshotHelper] Matched source by display_id: ${source.display_id}`);
++          }
+         }
+       }
+-    }
+-    
+-    // Last resort: use first source. This means we may be capturing the WRONG
+-    // display — surface it at error level with the counts so a mismatch is obvious
+-    // in field logs (control flow unchanged: sources[0] is the only fallback we have).
+-    if (!selectedSource) {
+-      console.error(
+-        `[ScreenshotHelper] display_id ${targetDisplayId} not matched in ${sources.length} source(s) ` +
+-        `for ${screen.getAllDisplays().length} display(s) — falling back to sources[0] (may be the wrong display)`
+-      );
+-      selectedSource = sources[0];
+-    }
+-    
+-    console.log(`[ScreenshotHelper] Final source: ${selectedSource.name} (id: ${selectedSource.id})`);
+-    
++      
++      // Last resort: use first source. This means we may be capturing the WRONG
++      // display — surface it at error level with the counts so a mismatch is obvious
++      // in field logs (control flow unchanged: sources[0] is the only fallback we have).
++      if (!selectedSource) {
++        console.error(
++          `[ScreenshotHelper] display_id ${targetDisplayId} not matched in ${sources.length} source(s) ` +
++          `for ${screen.getAllDisplays().length} display(s) — falling back to sources[0] (may be the wrong display)`
++        );
++        selectedSource = sources[0];
++      }
++      
++      console.log(`[ScreenshotHelper] Final source: ${selectedSource.name} (id: ${selectedSource.id})`);
++      
++
++      if (isEmptyThumbnail(selectedSource.thumbnail)) {
++        throw new CaptureError('EMPTY_FRAME', 'The screen capture returned an empty frame.', true);
++      }
++      return selectedSource;
++    }, { ...FRAME_ACQUIRE_RETRY, shouldRetry: retryableCapture, onRetry: (e, n, ms) => console.warn(`[ScreenshotHelper] frame not ready (${(e as Error).message}); retry ${n} in ${ms}ms`) });
++
+     let image = selectedSource.thumbnail;
+ 
+     if (area) {
+diff --git a/electron/services/__tests__/CaptureRetryFaultInjection.test.mjs b/electron/services/__tests__/CaptureRetryFaultInjection.test.mjs
+new file mode 100644
+index 00000000..7d2233a8
+--- /dev/null
++++ b/electron/services/__tests__/CaptureRetryFaultInjection.test.mjs
+@@ -0,0 +1,128 @@
++// Fault injection for the OS frame-acquisition hook: a display that is not ready yet (empty
++// source list / empty thumbnail) is retried a BOUNDED number of times with jittered backoff;
++// permission failures and hard errors are NOT retried; failures are typed (CaptureError.code).
++// No network, no real display. Mocked Electron surface; same assertions on macOS and Windows.
++
++import { test, before, after, beforeEach } from 'node:test';
++import assert from 'node:assert/strict';
++import path from 'node:path';
++import os from 'node:os';
++import fs from 'node:fs';
++import Module from 'node:module';
++import { fileURLToPath, pathToFileURL } from 'node:url';
++
++const __dirname = path.dirname(fileURLToPath(import.meta.url));
++const repoRoot = path.resolve(__dirname, '../../../');
++const bundlePath = path.resolve(repoRoot, 'dist-electron/electron/ScreenshotHelper.js');
++const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'natively-capretry-'));
++
++const DISPLAY = { id: 1, bounds: { x: 0, y: 0, width: 8, height: 8 }, scaleFactor: 1 };
++const good = () => ({ getSize: () => ({ width: 8, height: 8 }), crop() { return this; }, toPNG: () => Buffer.alloc(64, 1), isEmpty: () => false });
++const empty = () => ({ getSize: () => ({ width: 0, height: 0 }), crop() { return this; }, toPNG: () => Buffer.alloc(0), isEmpty: () => true });
++const src = (thumbnail) => ({ id: 'screen:1', name: 'Display', display_id: '1', thumbnail });
++
++let calls = 0;
++let script = []; // per-call results: array of sources, or an Error to throw
++let permission = 'granted';
++const electronStub = {
++  app: { getPath: () => userDataDir, isReady: () => true, on: () => {}, isPackaged: false },
++  desktopCapturer: {
++    getSources: async () => {
++      const step = script[Math.min(calls, script.length - 1)];
++      calls++;
++      if (step instanceof Error) throw step;
++      return step;
++    },
++  },
++  screen: { getPrimaryDisplay: () => DISPLAY, getAllDisplays: () => [DISPLAY] },
++  systemPreferences: { getMediaAccessStatus: () => permission },
++};
++const originalLoad = Module._load;
++let ScreenshotHelper, CaptureError, vol;
++
++before(async () => {
++  delete process.env.NATIVELY_DEV_BYPASS_SCREEN_TCC;
++  Module._load = function (request, parent, isMain) {
++    if (request === 'electron') return electronStub;
++    return originalLoad.call(this, request, parent, isMain);
++  };
++  ({ ScreenshotHelper, CaptureError } = await import(pathToFileURL(bundlePath).href));
++  vol = await import(pathToFileURL(path.resolve(repoRoot, 'dist-electron/electron/services/screen/volatileImages.js')).href);
++});
++after(() => { Module._load = originalLoad; fs.rmSync(userDataDir, { recursive: true, force: true }); });
++beforeEach(() => { calls = 0; permission = 'granted'; });
++
++test('an empty source list that fills in on the 3rd ask is retried and succeeds', async () => {
++  script = [[], [], [src(good())]];
++  const helper = new ScreenshotHelper('queue');
++  const t0 = Date.now();
++  const p = await helper.takeScreenshot();
++  assert.equal(calls, 3);
++  assert.ok(vol.isVolatileImage(p));
++  assert.ok(Date.now() - t0 < 2000, 'waiting is bounded (<~0.5 s of backoff)');
++  helper.clearQueues();
++});
++
++test('an empty thumbnail (display just woke) is retried, then the real frame is used', async () => {
++  script = [[src(empty())], [src(good())]];
++  const helper = new ScreenshotHelper('queue');
++  const p = await helper.takeScreenshot();
++  assert.equal(calls, 2);
++  assert.ok(vol.isVolatileImage(p));
++  helper.clearQueues();
++});
++
++test('never retries forever: a permanently empty list makes exactly 3 attempts, then a typed NO_SOURCES', async () => {
++  script = [[]];
++  const helper = new ScreenshotHelper('queue');
++  const t0 = Date.now();
++  await assert.rejects(() => helper.takeScreenshot(), (e) => /No screen sources available/.test(e.message));
++  assert.equal(calls, 3, 'bounded attempts');
++  assert.ok(Date.now() - t0 < 2500, 'bounded total wait');
++});
++
++test('a permanently empty thumbnail ends as a typed EMPTY_FRAME after 3 attempts', async () => {
++  script = [[src(empty())]];
++  const helper = new ScreenshotHelper('queue');
++  await assert.rejects(() => helper.takeScreenshot(), /empty frame/);
++  assert.equal(calls, 3);
++  assert.equal(helper.getScreenshotQueue().length, 0, 'nothing enqueued');
++});
++
++test('NotAllowedError from the OS is NOT retried (it will not clear on its own)', async () => {
++  const e = new Error('denied'); e.name = 'NotAllowedError';
++  script = [e];
++  const helper = new ScreenshotHelper('queue');
++  await assert.rejects(() => helper.takeScreenshot(), /permission denied/i);
++  assert.equal(calls, 1);
++});
++
++test('an unknown getSources failure is NOT retried', async () => {
++  script = [new Error('gpu process crashed')];
++  const helper = new ScreenshotHelper('queue');
++  await assert.rejects(() => helper.takeScreenshot(), /Failed to capture screen: gpu process crashed/);
++  assert.equal(calls, 1);
++});
++
++test('macOS Screen Recording revoked / restricted: typed, never reaches the OS capture call', { skip: process.platform !== 'darwin' }, async () => {
++  for (const [status, code] of [['denied', 'PERMISSION_DENIED'], ['restricted', 'PERMISSION_RESTRICTED'], ['not-determined', 'PERMISSION_NOT_DETERMINED']]) {
++    permission = status;
++    script = [[src(good())]];
++    calls = 0;
++    const helper = new ScreenshotHelper('queue');
++    let caught;
++    try { await helper.takeScreenshot(); } catch (err) { caught = err; }
++    assert.ok(caught, `${status} must reject`);
++    assert.equal(calls, 0, `${status}: getSources is never called (it would trigger a TCC prompt)`);
++    assert.ok(caught.message.includes('Screen Recording'), caught.message);
++  }
++});
++
++test('CaptureError carries a stable code and a retryable flag', () => {
++  const e = new CaptureError('EMPTY_FRAME', 'x', true);
++  assert.equal(e.code, 'EMPTY_FRAME');
++  assert.equal(e.retryable, true);
++  assert.equal(e.name, 'CaptureError');
++  assert.ok(e instanceof Error);
++  assert.equal(new CaptureError('PERMISSION_DENIED', 'y').retryable, false);
++});

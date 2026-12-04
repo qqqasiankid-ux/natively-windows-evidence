@@ -1,0 +1,23 @@
+From 935587a5c5c447903f3578a6c008127d4e4a3461 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:29:16 -0500
+Subject: [PATCH 093/130] Test: Unverifiable pin follows the verify temp prefix
+ natively-verify- -> app-verify- (GOCACHE dir)
+
+---
+ .../codeVerification/__tests__/Unverifiable2026_10_26.test.mjs  | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/electron/llm/codeVerification/__tests__/Unverifiable2026_10_26.test.mjs b/electron/llm/codeVerification/__tests__/Unverifiable2026_10_26.test.mjs
+index fa31b738..cb73fea9 100644
+--- a/electron/llm/codeVerification/__tests__/Unverifiable2026_10_26.test.mjs
++++ b/electron/llm/codeVerification/__tests__/Unverifiable2026_10_26.test.mjs
+@@ -142,7 +142,7 @@ describe('runners: a toolchain that fails on its own is unverifiable, not a comp
+     try {
+       await withFakeTool('go', `printf %s "$GOCACHE" > "${out}"; exit 1`, () =>
+         runCase('go', 'func add(a, b int) int { return a+b }', 'add', tc([2, 3], 5)));
+-      assert.equal(fs.readFileSync(out, 'utf8'), path.join(os.tmpdir(), 'natively-verify-gocache'));
++      assert.equal(fs.readFileSync(out, 'utf8'), path.join(os.tmpdir(), 'app-verify-gocache'));
+     } finally { fs.rmSync(out, { force: true }); }
+   });
+ 

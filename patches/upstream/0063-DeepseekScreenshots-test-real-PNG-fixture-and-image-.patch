@@ -1,0 +1,41 @@
+From 2efd42bcb23c56eccce971765b79738fe0478e7b Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:10:46 -0500
+Subject: [PATCH 063/130] DeepseekScreenshots test: real PNG fixture and
+ image/jpeg wire pin (processImage re-encodes via sharp since 2026-11-06)
+
+---
+ .../__tests__/DeepseekScreenshots2026_10_01.test.mjs     | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/electron/services/__tests__/DeepseekScreenshots2026_10_01.test.mjs b/electron/services/__tests__/DeepseekScreenshots2026_10_01.test.mjs
+index 9b644100..24d98ef0 100644
+--- a/electron/services/__tests__/DeepseekScreenshots2026_10_01.test.mjs
++++ b/electron/services/__tests__/DeepseekScreenshots2026_10_01.test.mjs
+@@ -26,11 +26,14 @@ require.cache[electronPath] = {
+ };
+ const { LLMHelper } = require(dist('LLMHelper.js'));
+ const { VisionCapabilityStore, __setVisionCapabilityStore } = require(dist('llm/visionCapabilityStore.js'));
++const { renderDigitsPng } = require(dist('llm/visionTestImage.js'));
+ 
+ let store;
+ beforeEach(() => { store = new VisionCapabilityStore({ filePath: null }); __setVisionCapabilityStore(store); });
+ 
+-const image = () => { const p = path.join(os.tmpdir(), `ds-${process.pid}-${Math.random().toString(36).slice(2)}.png`); fs.writeFileSync(p, Buffer.from('89504e470d0a1a0a', 'hex')); return p; };
++// A real, decodable PNG: processImage re-encodes every screenshot through sharp (preparedJpeg, 2026-11-06),
++// so the 8 magic bytes this used to write are "corrupt header" to it.
++const image = () => { const p = path.join(os.tmpdir(), `ds-${process.pid}-${Math.random().toString(36).slice(2)}.png`); fs.writeFileSync(p, renderDigitsPng('1234')); return p; };
+ 
+ /** A helper whose DeepSeek client records the request it is given. */
+ function helper(state = {}) {
+@@ -62,7 +65,9 @@ describe('the adapter', () => {
+     assert.ok(Array.isArray(user.content), 'multimodal content is an array of parts');
+     assert.deepEqual(user.content[0], { type: 'text', text: 'what is this?' });
+     assert.equal(user.content[1].type, 'image_url');
+-    assert.match(user.content[1].image_url.url, /^data:image\/png;base64,/);
++    // The wire carries processImage's JPEG, and the declared type has to say so (the bytes are checked, not just the label).
++    assert.match(user.content[1].image_url.url, /^data:image\/jpeg;base64,/);
++    assert.deepEqual([...Buffer.from(user.content[1].image_url.url.split(',')[1], 'base64').subarray(0, 3)], [0xff, 0xd8, 0xff], 'the declared JPEG is a JPEG');
+     assert.deepEqual(scopes, [{ provider: 'deepseek', images: 1 }], 'the screenshots scope is checked with the image, not the text alone');
+     // `deepseek-v4-flash` is a retired id DeepSeek serves as `deepseek-flash`
+     // (deepseekWireModel); the image travels with the successor.

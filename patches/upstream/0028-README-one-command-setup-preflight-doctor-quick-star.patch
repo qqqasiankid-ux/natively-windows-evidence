@@ -1,0 +1,34 @@
+From 378d540ede596af95fb975cf4f73eec0917557c4 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:31:20 -0500
+Subject: [PATCH 028/130] README: one-command setup + preflight doctor quick
+ start
+
+---
+ README.md | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/README.md b/README.md
+index 3f78b8c1..e1b93134 100644
+--- a/README.md
++++ b/README.md
+@@ -788,12 +788,17 @@ git clone https://github.com/Natively-AI-assistant/natively-cluely-ai-assistant.
+ cd natively-cluely-ai-assistant
+ ```
+ 
+-### Install Dependencies
++### Install Dependencies (Quick start)
+ 
+ ```bash
+-npm install
++npm run setup      # Node >= 22.13 check -> npm ci -> preflight doctor. Same command on Windows 10/11 and macOS.
++npm run preflight  # re-run the doctor any time; add `-- --json` for a machine-readable report
+ ```
+ 
++`npm run setup` takes a few minutes on a clean machine (native modules compile and ~150 MB of local models download). If it fails it prints the platform-specific fix: Xcode Command Line Tools on macOS, Visual Studio Build Tools (C++ workload) on Windows, or a network/proxy hint.
++
++The preflight doctor launches Electron headless (no window, never triggers a permission prompt) and reports, with remediation for your OS only: macOS Screen Recording / Microphone / Accessibility and Keychain; Windows 10 vs 11 build (capture-exclusion needs build 19041+), mixed-DPI displays, GPU status, DPAPI; and whether `sharp` and the native modules load under Electron. With provider keys in your environment it also makes one minimal request per key (`--validate-api-keys`, on by default in `npm run preflight`); a rejected key (401/403) blocks, a rate limit, outage or no network only warns, and keys are never printed. Keys saved inside the app can't be read from outside it, so validate those in **Settings → AI Providers**. After granting macOS Screen Recording, restart the app.
++
+ ### Build Native Audio Module (Rust)
+ 
+ ```bash

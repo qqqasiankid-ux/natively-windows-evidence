@@ -1,0 +1,180 @@
+From eb4e9a341a66285dbcc357435372fe696ac874fb Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 14:10:33 -0500
+Subject: [PATCH 046/130] Model downloads: record write-stream errors instead
+ of letting a write finishing after destroy() raise uncaughtException in the
+ worker; deterministic idle-timeout test
+
+---
+ ...odelDownloadIdleTimeout2026_12_03.test.mjs | 51 +++++++++++++++++--
+ .../audio/whisper/nemotron/downloadFiles.ts   | 10 +++-
+ .../audio/whisper/parakeet/downloadFiles.ts   | 12 ++++-
+ 3 files changed, 68 insertions(+), 5 deletions(-)
+
+diff --git a/electron/audio/whisper/__tests__/ModelDownloadIdleTimeout2026_12_03.test.mjs b/electron/audio/whisper/__tests__/ModelDownloadIdleTimeout2026_12_03.test.mjs
+index 32e89ea0..a85ea093 100644
+--- a/electron/audio/whisper/__tests__/ModelDownloadIdleTimeout2026_12_03.test.mjs
++++ b/electron/audio/whisper/__tests__/ModelDownloadIdleTimeout2026_12_03.test.mjs
+@@ -30,8 +30,9 @@ function fakeFetch(feed, contentLength) {
+   return async (_url, init) => {
+     const body = new ReadableStream({
+       start(controller) {
+-        init?.signal?.addEventListener('abort', () => { try { controller.error(init.signal.reason); } catch { /* closed */ } }, { once: true });
+-        feed((bytes) => controller.enqueue(new Uint8Array(bytes)), () => controller.close());
++        let dead = false;
++        init?.signal?.addEventListener('abort', () => { dead = true; try { controller.error(init.signal.reason); } catch { /* closed */ } }, { once: true });
++        feed((bytes) => { if (!dead) controller.enqueue(new Uint8Array(bytes)); }, () => { if (!dead) { dead = true; controller.close(); } });
+       },
+     });
+     return { ok: true, status: 200, headers: { get: (h) => (h === 'content-length' ? String(contentLength) : null) }, body };
+@@ -68,6 +69,50 @@ for (const [name, run] of [
+       assert.match(outcome.message, /no data|abort/i);
+       const leftovers = fs.readdirSync(dir, { recursive: true }).filter((f) => String(f).includes('.partial.'));
+       assert.deepEqual(leftovers, []);
+-    } finally { mock.timers.reset(); globalThis.fetch = realFetch; fs.rmSync(dir, { recursive: true, force: true }); }
++    } finally {
++      mock.timers.reset(); globalThis.fetch = realFetch;
++      await sleep(100); // an fs.open still in the threadpool must not land in a deleted directory
++      fs.rmSync(dir, { recursive: true, force: true });
++    }
++  });
++}
++
++// The interleaving that used to kill the worker: the idle abort lands while a disk
++// write is IN FLIGHT. destroy() then makes the write's completion raise
++// ERR_STREAM_DESTROYED on a stream nobody listens to, an uncaughtException in the
++// whisper worker. Forced here by holding fs.write's completion until after the abort.
++for (const [name, run] of [
++  ['Parakeet', (dir) => downloadParakeetFiles(dir, { repo: 'r', files: [{ path: 'a.bin', approxBytes: 100 }] }, () => {})],
++  ['Nemotron', (dir) => downloadNemotronFiles(dir, () => {})],
++]) {
++  test(`${name}: an abort while a disk write is in flight is reported as the download error, not an uncaught exception`, async () => {
++    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'natively-dl-inflight-'));
++    const uncaught = [];
++    const onUncaught = (e) => uncaught.push(e);
++    process.on('uncaughtException', onUncaught);
++    const realWrite = fs.write;
++    let release = null;
++    fs.write = function (fd, ...rest) {
++      const cb = rest.pop();
++      realWrite.call(fs, fd, ...rest, (...r) => { if (!release) release = () => cb(...r); else cb(...r); });
++    };
++    globalThis.fetch = fakeFetch((push) => { push(10); /* then silence */ }, 100);
++    mock.timers.enable({ apis: ['setTimeout'] });
++    try {
++      const done = run(dir).then(() => 'resolved', (e) => e);
++      for (let i = 0; i < 400 && !release; i++) await new Promise((r) => realSetTimeout(r, 10));
++      assert.ok(release, 'precondition: the first chunk is being written to disk');
++      mock.timers.tick(10 * 60_000); // idle abort while that write is still pending
++      const outcome = await within(3000, done);
++      assert.ok(outcome instanceof Error && /no data|abort/i.test(outcome.message), `unexpected outcome: ${outcome}`);
++      release();              // the write completes into a destroyed stream
++      await sleep(150);
++      assert.deepEqual(uncaught.map((e) => e.message), []);
++    } finally {
++      mock.timers.reset(); globalThis.fetch = realFetch; fs.write = realWrite;
++      process.off('uncaughtException', onUncaught);
++      await sleep(100);
++      fs.rmSync(dir, { recursive: true, force: true });
++    }
+   });
+ }
+diff --git a/electron/audio/whisper/nemotron/downloadFiles.ts b/electron/audio/whisper/nemotron/downloadFiles.ts
+index 45d09648..cc708d32 100644
+--- a/electron/audio/whisper/nemotron/downloadFiles.ts
++++ b/electron/audio/whisper/nemotron/downloadFiles.ts
+@@ -17,6 +17,7 @@
+  * writers should not happen at all; this keeps the files safe if they ever do.
+  */
+ import fs from 'fs';
++import { once } from 'events';
+ import path from 'path';
+ import { finished } from 'stream/promises';
+ 
+@@ -95,6 +96,11 @@ export async function downloadNemotronFiles(
+     const expectedBytes = expectedBytesHeader !== null ? Number(expectedBytesHeader) : null;
+     const partialPath = `${destPath}.partial.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+     const fileStream = fs.createWriteStream(partialPath);
++    // An async stream error (ENOSPC, an antivirus lock, or a disk write finishing after
++    // destroy()) arrives as an 'error' event; unheard it is an uncaughtException that kills
++    // this worker. Recorded here and rethrown from the loop as the download's own error.
++    let writeError: Error | null = null;
++    fileStream.on('error', (e) => { writeError ??= e; });
+     let fileBytes = 0;
+     try {
+       const reader = response.body.getReader();
+@@ -102,6 +108,7 @@ export async function downloadNemotronFiles(
+       while (true) {
+         const { done, value } = await reader.read();
+         if (done) break;
++        if (writeError) throw writeError;
+         idle.touch();
+         fileBytes += value.byteLength;
+         // Honor WriteStream backpressure: write() returning false means the
+@@ -111,11 +118,12 @@ export async function downloadNemotronFiles(
+         // weights (the memory preflight ran BEFORE this download, and 3 real
+         // ONNX sessions get created right after it). (2026-08-14 code review.)
+         if (!fileStream.write(value)) {
+-          await new Promise<void>((resolve) => fileStream.once('drain', resolve));
++          await once(fileStream, 'drain'); // rejects if the stream errors meanwhile
+         }
+         const pct = Math.min(99, Math.round(((downloadedSoFar + fileBytes) / TOTAL_APPROX_BYTES) * 100));
+         report(pct);
+       }
++      if (writeError) throw writeError;
+       fileStream.end();
+       await finished(fileStream);
+       if (expectedBytes !== null && Number.isFinite(expectedBytes) && fileBytes !== expectedBytes) {
+diff --git a/electron/audio/whisper/parakeet/downloadFiles.ts b/electron/audio/whisper/parakeet/downloadFiles.ts
+index 87eaca3f..b2f3cfc9 100644
+--- a/electron/audio/whisper/parakeet/downloadFiles.ts
++++ b/electron/audio/whisper/parakeet/downloadFiles.ts
+@@ -1,5 +1,6 @@
+ // electron/audio/whisper/parakeet/downloadFiles.ts
+ import fs from 'fs';
++import { once } from 'events';
+ import path from 'path';
+ 
+ /** v3 (multilingual). Kept as the default for callers that predate v2. */
+@@ -197,6 +198,11 @@ export async function downloadParakeetFiles(
+     const expectedBytes = expectedBytesHeader !== null ? Number(expectedBytesHeader) : null;
+     const partialPath = `${destPath}.partial.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+     const fileStream = fs.createWriteStream(partialPath);
++    // An async stream error (ENOSPC, an antivirus lock, or a disk write finishing after
++    // destroy()) arrives as an 'error' event; unheard it is an uncaughtException that kills
++    // this worker. Recorded here and rethrown from the loop as the download's own error.
++    let writeError: Error | null = null;
++    fileStream.on('error', (e) => { writeError ??= e; });
+     let fileBytes = 0;
+ 
+     try {
+@@ -204,10 +210,11 @@ export async function downloadParakeetFiles(
+       while (true) {
+         const { done, value } = await reader.read();
+         if (done) break;
++        if (writeError) throw writeError;
+         idle.touch();
+         fileBytes += value.byteLength;
+         if (!fileStream.write(value)) {
+-          await new Promise<void>((resolve) => fileStream.once('drain', resolve));
++          await once(fileStream, 'drain'); // rejects if the stream errors meanwhile
+         }
+         const pct = Math.min(
+           99,
+@@ -215,6 +222,7 @@ export async function downloadParakeetFiles(
+         );
+         report(pct);
+       }
++      if (writeError) throw writeError;
+       fileStream.end();
+       await new Promise<void>((resolve, reject) => {
+         fileStream.once('finish', resolve);
+@@ -239,6 +247,8 @@ export async function downloadParakeetFiles(
+         fs.renameSync(partialPath, destPath);
+       }
+     } catch (downloadErr) {
++      // Close first: an open handle keeps the partial undeletable on Windows.
++      fileStream.destroy();
+       try {
+         fs.unlinkSync(partialPath);
+       } catch {

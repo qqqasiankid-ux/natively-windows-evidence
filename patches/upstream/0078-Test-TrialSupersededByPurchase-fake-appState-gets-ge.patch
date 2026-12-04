@@ -1,0 +1,23 @@
+From 6ba0e0cc2ca5c8ff16df668de39c1db4d67a4236 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:26:21 -0500
+Subject: [PATCH 078/130] Test: TrialSupersededByPurchase fake appState gets
+ getUndetectable (pollTrialStatus picks its auth header by undetectable mode)
+
+---
+ .../__tests__/TrialSupersededByPurchase2026_09_26.test.mjs      | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/electron/services/__tests__/TrialSupersededByPurchase2026_09_26.test.mjs b/electron/services/__tests__/TrialSupersededByPurchase2026_09_26.test.mjs
+index b545340b..b06ec1b8 100644
+--- a/electron/services/__tests__/TrialSupersededByPurchase2026_09_26.test.mjs
++++ b/electron/services/__tests__/TrialSupersededByPurchase2026_09_26.test.mjs
+@@ -105,6 +105,8 @@ before(() => {
+     processingHelper: { getLLMHelper: () => llmHelper },
+     sendModelChanged: noop,
+     reconfigureSttProvider: async () => {},
++    // trial:status picks its auth header by undetectable mode (x-auth-token vs x-trial-token).
++    getUndetectable: () => false,
+     // The wipe's first act is switching knowledge mode off; count wipes there.
+     getKnowledgeOrchestrator: () => ({
+       setKnowledgeMode: () => { wipes += 1; },

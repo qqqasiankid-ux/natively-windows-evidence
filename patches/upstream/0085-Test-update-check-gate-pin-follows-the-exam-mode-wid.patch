@@ -1,0 +1,24 @@
+From 14c42ab0ac524fa2302e289c665f369b85b0a1c3 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:27:21 -0500
+Subject: [PATCH 085/130] Test: update-check gate pin follows the exam-mode
+ widening (isUndetectable || getExamMode())
+
+---
+ electron/update/UndetectableUpdateCheck.test.mjs | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/electron/update/UndetectableUpdateCheck.test.mjs b/electron/update/UndetectableUpdateCheck.test.mjs
+index 2370f213..30fa1e51 100644
+--- a/electron/update/UndetectableUpdateCheck.test.mjs
++++ b/electron/update/UndetectableUpdateCheck.test.mjs
+@@ -26,7 +26,8 @@ test('undetectable mode skips both update-feed checks', () => {
+   );
+ 
+   const manual = slice('public async checkForUpdates(', 'checkForUpdates failed');
+-  const gate = manual.indexOf('if (this.isUndetectable)');
++  // The gate also covers exam mode (same no-network-egress rule), hence the `||`.
++  const gate = manual.indexOf('if (this.isUndetectable || this.getExamMode())');
+   assert.ok(gate !== -1, 'checkForUpdates must gate on isUndetectable');
+   assert.ok(gate < manual.indexOf('checkForUpdatesManual'), 'dev GitHub API path must stay behind the gate');
+   assert.ok(gate < manual.indexOf('checkForUpdatesAndNotify'), 'packaged feed path must stay behind the gate');

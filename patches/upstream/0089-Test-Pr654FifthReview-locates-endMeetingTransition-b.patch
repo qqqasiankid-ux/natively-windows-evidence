@@ -1,0 +1,23 @@
+From c3ca9cf805ab827741b22f6d772fd38f874d1093 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:28:24 -0500
+Subject: [PATCH 089/130] Test: Pr654FifthReview locates endMeetingTransition
+ by name, which now takes an options argument (keepHidden)
+
+---
+ electron/services/__tests__/Pr654FifthReview2026_10_15.test.mjs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/electron/services/__tests__/Pr654FifthReview2026_10_15.test.mjs b/electron/services/__tests__/Pr654FifthReview2026_10_15.test.mjs
+index 083df19b..dfe3c113 100644
+--- a/electron/services/__tests__/Pr654FifthReview2026_10_15.test.mjs
++++ b/electron/services/__tests__/Pr654FifthReview2026_10_15.test.mjs
+@@ -139,7 +139,7 @@ test('no stand-in running: the drain returns at once, and main awaits it before
+     await r.f.drain();
+     assert.equal(r.now(), 0, 'no wait at all');
+     const main = fs.readFileSync(path.join(REPO, 'electron/main.ts'), 'utf8');
+-    const end = main.slice(main.indexOf('private async endMeetingTransition()'));
++    const end = main.slice(main.indexOf('private async endMeetingTransition('));
+     const finalize = end.indexOf('this.googleSTT_User?.finalize?.();');
+     const drains = end.indexOf('this._sttFailover.system?.drain(),');
+     const grace = end.indexOf('await new Promise(resolve => setTimeout(resolve, 250));');

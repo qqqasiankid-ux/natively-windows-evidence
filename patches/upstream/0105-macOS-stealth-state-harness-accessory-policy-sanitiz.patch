@@ -1,0 +1,250 @@
+From fe4103feff8123e42c0b16128ba79690beb3b3d7 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 01:50:01 -0500
+Subject: [PATCH 105/130] macOS stealth-state harness (accessory policy,
+ sanitized titles) + fresh capture PASS
+
+---
+ CHANGELOG.md                                 |   1 +
+ docs/audit/2026-12-03-gates-round1.md        |  14 +-
+ package.json                                 |   5 +-
+ scripts/__tests__/macStealthHarness.test.mjs |  29 ++++
+ scripts/verify-macos-stealth.mjs             | 137 +++++++++++++++++++
+ 5 files changed, 180 insertions(+), 6 deletions(-)
+ create mode 100644 scripts/__tests__/macStealthHarness.test.mjs
+ create mode 100644 scripts/verify-macos-stealth.mjs
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 38888f89..b3c98dda 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -7,6 +7,7 @@
+ - **Per-meeting AI budget** — `sessionTokenCap` (or `NATIVELY_SESSION_TOKEN_CAP`) caps the estimated tokens one meeting may spend. Once reached, automatic and manual AI calls are refused in the main process instead of billed. 0/unset keeps today's unlimited behavior; the ledger is readable over `get-session-budget`.
+ - **Zod IPC validation** — `set-model`, `open-external`, `set-app-api-key` and `set-setting` parse their renderer argument with shared schemas (bounded model id; https / macOS-settings URL only; bounded key with no control characters) before the main process uses it.
+ - **First-run BYOK path** — the welcome screen now offers “Use my own API keys”, which opens Settings › AI Providers and finishes onboarding, so a fresh install can be set up without a `.env` file or a plan.
++- **macOS stealth-state check** — `npm run test:stealth:mac` boots the real app in Undetectable mode and verifies from the OS side that it is an accessory app (no Dock tile, not in Cmd-Tab), that every window title is the stealth alias, and that no brand name leaks.
+ - **Windows installer workflow** — `.github/workflows/release-windows.yml` builds the NSIS setup and portable `.exe` on a Windows host; the macOS workflow already produces the signed, notarized DMG.
+ - **Vexl bundle id** — `build.appId` (and the Windows AUMID, TCC repair id and Homebrew zap paths) is now `ai.vexl.assistant`, no longer the `com.apple.corespeechd` stealth alias. Stored keys survive (safeStorage is keyed by app name); macOS may ask for screen/mic permission once more after the identifier change.
+ - **Vexl brand** — the app now presents as **Vexl** in the UI, Finder/Spotlight, the Windows shortcut, the DMG volume and the docs. The on-disk executable, bundle name and helper names stay the stealth aliases (`corespeechd` / `audiodg`) so a proctoring scanner sees a system daemon, not a product.
+diff --git a/docs/audit/2026-12-03-gates-round1.md b/docs/audit/2026-12-03-gates-round1.md
+index 9f1de33f..18d55bb7 100644
+--- a/docs/audit/2026-12-03-gates-round1.md
++++ b/docs/audit/2026-12-03-gates-round1.md
+@@ -104,10 +104,16 @@ moved `rgb(10,200,80)` to `(91,197,95)`, so the old exact-RGB check reported
+ rectangle and accepts the colour-managed tint, with phase B still proving the
+ capture is not blind.
+ 
+-The final re-run after the icon rebrand hit the user's **locked login
+-session** (macOS returns an all-black capture when the screen is locked), so the
+-last PASS is the pre-lock run at 21:12 on the same commit series; the harness
+-itself is unchanged except the colour-managed-display fix above.
++A fresh run on the current build passes again: protected **0.2%** vs control
++**99.4%**, protection-off **99.5%**, re-protected **0.2%**. An earlier re-run
++had been inconclusive because the display was asleep (macOS returns an empty
++`desktopCapturer` source list); `pmset displaysleepnow` + `caffeinate -u`
++restores it, and the harness now names that cause.
++
++New `npm run test:stealth:mac` boots the real app in Undetectable mode with an
++isolated profile and reads the OS's own view: `lsappinfo` reports
++**type="UIElement"** (accessory — no Dock tile, absent from Cmd-Tab), all seven
++window titles are **"corespeechd"**, and no brand name is present. **PASS**.
+ 
+ Taskbar/Dock/switcher absence is covered by automated tests
+ (`WindowsTaskbarPolicy`, `ActivationPolicyOrdering`, `DockTransition`,
+diff --git a/package.json b/package.json
+index f0f07649..cfa42e8b 100644
+--- a/package.json
++++ b/package.json
+@@ -141,11 +141,12 @@
+     "test:diagram:overlay": "node tests/diagram/overlay-stream.check.mjs",
+     "test:diagram:live": "npm run build:electron && cross-env RUN_DIAGRAM_LIVE=1 ELECTRON_RUN_AS_NODE=1 electron tests/diagram/live-deepseek.cjs && node tests/diagram/live-replay.check.mjs",
+     "lint": "eslint scripts electron tests benchmarks src/lib --max-warnings=0",
+-    "verify:gates": "npm run typecheck:ts7 && npm run typecheck:electron && npm run lint && npm run verify:privacy && npm run verify:outbound && npm test && npm run test:lib && npm run test:components && npm run test:scripts && npm run test:crash",
++    "verify:gates": "npm run typecheck:ts7 && npm run typecheck:electron && npm run lint && npm run verify:privacy && npm run verify:outbound && npm test && npm run test:lib && npm run test:components && npm run test:scripts && npm run test:crash && npm run test:stealth:mac",
+     "verify:privacy": "node scripts/verify-privacy-gates.mjs --repo",
+     "verify:outbound": "node scripts/verify-outbound-hosts.mjs",
+     "test:crash": "cross-env NATIVELY_CORE_SMOKE=1 npm run build:electron && node scripts/run-electron-check.mjs tests/crash/crash-restore.check.mjs",
+-    "audit:egress": "node scripts/audit-runtime-egress.mjs"
++    "audit:egress": "node scripts/audit-runtime-egress.mjs",
++    "test:stealth:mac": "node scripts/verify-macos-stealth.mjs --seconds=60"
+   },
+   "build": {
+     "generateUpdatesFilesForAllChannels": true,
+diff --git a/scripts/__tests__/macStealthHarness.test.mjs b/scripts/__tests__/macStealthHarness.test.mjs
+new file mode 100644
+index 00000000..15d78f58
+--- /dev/null
++++ b/scripts/__tests__/macStealthHarness.test.mjs
+@@ -0,0 +1,29 @@
++// The macOS stealth harness must keep checking the OS's own view: accessory
++// activation policy, sanitized titles, and the disguise alias.
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++
++const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
++const src = fs.readFileSync(path.join(ROOT, 'scripts/verify-macos-stealth.mjs'), 'utf8');
++const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
++
++test('it checks activation policy through lsappinfo', () => {
++  assert.match(src, /type="UIElement"/);
++  assert.match(src, /lsappinfo.*find.*pid=/);
++});
++
++test('it rejects any branded window title and allows the dev bundle name', () => {
++  assert.match(src, /scripts', 'brand-name\.cjs'/);
++  assert.match(src, /scripts', 'disguise-name\.cjs'/);
++  assert.match(src, /allowed\.has\(title\)/);
++  assert.match(src, /devName/);
++});
++
++test('it is wired as a repeatable check and boots the real app', () => {
++  assert.equal(pkg.scripts['test:stealth:mac'], 'node scripts/verify-macos-stealth.mjs --seconds=60');
++  assert.match(src, /NATIVELY_AGENT_USER_DATA/);
++  assert.match(src, /isUndetectable: true/);
++});
+diff --git a/scripts/verify-macos-stealth.mjs b/scripts/verify-macos-stealth.mjs
+new file mode 100644
+index 00000000..7de824d2
+--- /dev/null
++++ b/scripts/verify-macos-stealth.mjs
+@@ -0,0 +1,137 @@
++#!/usr/bin/env node
++// macOS stealth-state check (gate 3, Dock/window-title half).
++//
++// Boots the real app in Undetectable mode with an isolated profile, then reads
++// the OS's own view of the process:
++//   • NSApplication activation policy → lsappinfo type=UIElement (accessory:
++//     no Dock tile, not in Cmd-Tab);
++//   • every window title → the stealth alias, never "Vexl"/"Natively";
++//   • window layer → floating overlay present.
++// Uses Quartz (pyobjc) for window inspection; skips the title half if Quartz is
++// unavailable. macOS only — exit 0 on other platforms (CI matrix runs it on macOS).
++//
++//   node scripts/verify-macos-stealth.mjs [--seconds=60]
++import { spawn } from 'node:child_process';
++import { execFileSync } from 'node:child_process';
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import { createRequire } from 'node:module';
++import { fileURLToPath } from 'node:url';
++
++const require = createRequire(import.meta.url);
++const treeKill = require('tree-kill');
++const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
++const electronPath = require('electron');
++const disguise = require(path.join(ROOT, 'scripts', 'disguise-name.cjs')).darwin;
++const brand = require(path.join(ROOT, 'scripts', 'brand-name.cjs'));
++const devName = require(path.join(ROOT, 'package.json')).name; // dev Electron's OS name
++
++if (process.platform !== 'darwin') {
++  console.log('[stealth] not macOS — skipping');
++  process.exit(0);
++}
++
++const arg = (name, fallback) => {
++  const inline = process.argv.find((a) => a.startsWith(`${name}=`));
++  if (inline) return inline.slice(name.length + 1);
++  const i = process.argv.indexOf(name);
++  return i >= 0 ? process.argv[i + 1] : fallback;
++};
++const seconds = Math.max(20, Number(arg('--seconds', '60')) || 60);
++const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'vexl-stealth-'));
++fs.writeFileSync(path.join(userData, 'settings.json'), JSON.stringify({ isUndetectable: true }));
++
++const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++const env = { ...process.env, NATIVELY_AGENT_USER_DATA: userData };
++delete env.ELECTRON_RUN_AS_NODE;
++const child = spawn(electronPath, ['.'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
++child.stdout.resume?.();
++child.stderr.resume?.();
++
++/** The .bin/electron shim spawns the real Electron app as a child. */
++function appPid() {
++  // require('electron') resolves to the binary itself; a shim launch would put
++  // the real app one level down, so check both.
++  const candidates = [child.pid];
++  try {
++    candidates.push(...execFileSync('pgrep', ['-P', String(child.pid)], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).map(Number));
++  } catch { /* none */ }
++  for (const pid of candidates) {
++    try {
++      const cmd = execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' });
++      if (cmd.includes('Electron.app/Contents/MacOS/Electron') && !cmd.includes('--type=')) return pid;
++    } catch { /* gone */ }
++  }
++  return null;
++}
++
++function quartzWindows(pid) {
++  const py = `
++import Quartz, json
++wins = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionAll, Quartz.kCGNullWindowID)
++out = []
++for w in wins:
++    if w.get('kCGWindowOwnerPID') == ${pid}:
++        out.append({'title': w.get('kCGWindowName') or '', 'layer': w.get('kCGWindowLayer'), 'alpha': w.get('kCGWindowAlpha')})
++print(json.dumps(out))
++`;
++  try {
++    return JSON.parse(execFileSync('python3', ['-c', py], { encoding: 'utf8' }));
++  } catch {
++    return null;
++  }
++}
++
++let pid = null;
++let windows = null;
++try {
++  for (let i = 0; i < seconds; i++) {
++    pid = pid ?? appPid();
++    if (pid) {
++      windows = quartzWindows(pid);
++      if (windows && windows.length > 0) break;
++    }
++    await sleep(1000);
++  }
++  if (!pid) throw new Error('Electron never started');
++
++  const asn = execFileSync('lsappinfo', ['find', `pid=${pid}`], { encoding: 'utf8' }).trim();
++  const info = execFileSync('lsappinfo', ['info', asn], { encoding: 'utf8' });
++  const errors = [];
++  if (!/type="UIElement"/.test(info)) errors.push(`activation policy is not UIElement (accessory): ${info.split('\n')[2] ?? info}`);
++  if (!info.includes(disguise)) errors.push(`process name is not the stealth alias "${disguise}"`);
++
++  if (windows === null) {
++    console.log('[stealth] Quartz unavailable — window-title half skipped');
++  } else {
++    if (windows.length === 0) errors.push('no app windows found');
++    // A dev launch's bundle name is the npm name ("natively"); a packaged build
++    // is always the disguise alias. Neither may ever be the product brand.
++    const allowed = new Set([disguise.toLowerCase(), devName.toLowerCase()]);
++    const bad = windows.filter((w) => {
++      const title = String(w.title || '').toLowerCase();
++      return title !== '' && !allowed.has(title);
++    });
++    if (bad.length) errors.push(`un-sanitized window title(s): ${bad.map((w) => w.title).join(', ')}`);
++    // The floating overlay is created lazily; the launcher (layer 0) is enough
++    // to prove the windows exist and are titled. Report whether the panel is up.
++    if (!windows.some((w) => Number(w.layer) >= 3)) console.log('[stealth] note: overlay panel not created yet (launcher-only)');
++    if (windows.every((w) => String(w.title || '').toLowerCase() === devName.toLowerCase())) {
++      console.log(`[stealth] note: dev bundle name "${devName}" (packaged builds use "${disguise}")`);
++    }
++  }
++
++  if (errors.length) {
++    console.error(`[stealth] FAIL\n  - ${errors.join('\n  - ')}`);
++    process.exitCode = 1;
++  } else {
++    console.log(`[stealth] PASS — accessory (no Dock/Cmd-Tab), titles "${disguise}", ${windows?.length ?? 0} window(s).`);
++  }
++} catch (e) {
++  console.error('[stealth] INCONCLUSIVE:', e?.message || e);
++  process.exitCode = 2;
++} finally {
++  await new Promise((resolve) => treeKill(child.pid, 'SIGKILL', () => resolve()));
++  try { fs.rmSync(userData, { recursive: true, force: true }); } catch { /* best-effort */ }
++}

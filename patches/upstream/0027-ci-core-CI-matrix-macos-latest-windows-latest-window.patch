@@ -1,0 +1,129 @@
+From 8c519697077ed436bc457a3afdae5c78c13c985d Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:31:16 -0500
+Subject: [PATCH 027/130] ci: core CI matrix (macos-latest, windows-latest,
+ windows-2022): typecheck tolerating premium TS2307, core-smoke build,
+ script/lib/core tests, preflight JSON artifact
+
+---
+ .github/workflows/ci.yml | 111 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 111 insertions(+)
+ create mode 100644 .github/workflows/ci.yml
+
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+new file mode 100644
+index 00000000..a2734bf6
+--- /dev/null
++++ b/.github/workflows/ci.yml
+@@ -0,0 +1,111 @@
++name: CI
++
++# Fork-safe, secret-free gate on both shipped platforms. It runs the core (premium-free) build,
++# the script and renderer-lib tests, and the preflight doctor, and uploads the doctor's JSON
++# report per OS. build-smoke.yml stays the full gate (private premium submodule, packaging,
++# Rust, Chromium checks); nothing here replaces it.
++
++on:
++  pull_request:
++  push:
++    branches:
++      - main
++  workflow_dispatch:
++
++permissions:
++  contents: read
++
++concurrency:
++  group: ci-${{ github.workflow }}-${{ github.ref }}
++  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
++
++jobs:
++  core:
++    name: Core CI (${{ matrix.os }})
++    runs-on: ${{ matrix.os }}
++    timeout-minutes: 45
++
++    strategy:
++      # Keep every leg running: whether a failure is shared or platform-specific is the point.
++      fail-fast: false
++      matrix:
++        os:
++          # windows-latest is Windows 11-class (build >= 22000); windows-2022 is Server 2022 (build 20348,
++          # Windows 10 family, >= 19041), so the preflight classifier sees both Windows branches on real hosts.
++          - macos-latest
++          - windows-latest
++          - windows-2022
++
++    steps:
++      - name: Checkout
++        uses: actions/checkout@v4
++        with:
++          # No submodules: `premium` is private and needs a secret; this workflow uses none.
++          persist-credentials: false
++
++      - name: Setup Node.js
++        uses: actions/setup-node@v4
++        with:
++          node-version: 22 # package.json engines.node is >=22.13.0; 22.x resolves to the latest 22 LTS
++          cache: npm
++
++      - name: Install dependencies
++        id: install
++        run: npm ci
++
++      # Without the private premium submodule exactly two TS2307 errors are expected (both import
++      # ../premium/electron/services/licenseVerifyPolicy). Anything else, including a crashed
++      # compiler, fails the step. bash exists on both runners; plain `run:` would not tolerate them.
++      - name: Typecheck Electron main process (tolerating the known premium-submodule errors)
++        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
++        shell: bash
++        run: |
++          set +e
++          npm run typecheck:electron > typecheck.log 2>&1
++          code=$?
++          set -e
++          cat typecheck.log
++          unexpected=$(grep 'error TS' typecheck.log | grep -v "TS2307: Cannot find module '../premium/" || true)
++          if [ -n "$unexpected" ]; then echo "::error::Unexpected type errors (only the premium TS2307 errors are tolerated)"; exit 1; fi
++          if [ "$code" -ne 0 ] && ! grep -q 'error TS' typecheck.log; then echo "::error::tsc failed without reporting type errors"; exit "$code"; fi
++
++      - name: Build Electron main process (core smoke, no premium)
++        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
++        run: npm run build:electron:core-smoke
++
++      - name: Verify entrypoint exists
++        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
++        run: node -e "require('node:fs').accessSync('dist-electron/electron/main.js')"
++
++      - name: Run build-script tests
++        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
++        run: npm run test:scripts
++
++      - name: Run src/lib tests
++        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
++        run: npm run test:lib
++
++      - name: Run core Electron tests
++        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
++        run: npm run test:core-smoke
++
++      # Real Electron on the runner: reports OS permissions/capabilities with this OS's remediation.
++      # Warnings are expected on a CI image (no Screen Recording grant, no microphone); hard blockers fail.
++      - name: Preflight doctor (JSON report)
++        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
++        shell: bash
++        run: |
++          set +e
++          npm run --silent preflight -- --json > preflight-report.json
++          code=$?
++          set -e
++          cat preflight-report.json
++          exit "$code"
++
++      - name: Upload preflight report
++        if: ${{ always() && steps.install.outcome == 'success' }}
++        uses: actions/upload-artifact@v4
++        with:
++          name: preflight-${{ matrix.os }}
++          path: preflight-report.json
++          if-no-files-found: ignore

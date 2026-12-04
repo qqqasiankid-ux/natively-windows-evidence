@@ -1,0 +1,2154 @@
+From b8a1eec75158c2b45fd51cdb1ca38cee9bdf4b8c Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:22:18 -0500
+Subject: [PATCH 011/130] Hold captured frames in memory only: no screenshot,
+ optimizer, OCR or crop file is ever written
+
+Screenshots were written to <userData>/screenshots and, after resize, to
+<tmp>/app-vision-optimized (398 residual files / 7 MB found on the audit machine).
+Frames now live in a bounded in-memory store (volatileImages.ts) behind the same
+path strings, so IPC/validation/renderer contracts are unchanged; readers get
+private copies and secureWipe*() zeroes and drops entries. Start-up purges
+residue from older builds; quit zeroes whatever is left. Tests rewritten to the
+in-memory contract plus a disk-trace test over capture->dedupe->optimize->vision.
+---
+ electron/LLMHelper.ts                         |  16 +-
+ electron/ScreenshotHelper.ts                  |  87 ++++----
+ electron/ipcHandlers.ts                       |  46 +++-
+ electron/main.ts                              |   6 +-
+ electron/services/CodexCliService.ts          |  17 +-
+ .../__tests__/CaptureFaultInjection.test.mjs  |  25 ++-
+ .../ClearQueuesSynchronousWipe.test.mjs       |  14 +-
+ .../__tests__/ImageOptimizer.test.mjs         |  46 ++--
+ .../__tests__/ImagePathValidation.test.mjs    |   3 +-
+ .../__tests__/NoDiskScreenPipeline.test.mjs   | 208 ++++++++++++++++++
+ .../__tests__/OcrProviderSecureWipe.test.mjs  |  42 ++--
+ .../ScreenshotCaptureRuntime.test.mjs         |  42 ++--
+ ...nshotQueueExternalImage2026_09_27.test.mjs |  26 ++-
+ .../__tests__/VolatileImages.test.mjs         | 147 +++++++++++++
+ electron/services/meeting/usagePreviews.ts    |   4 +-
+ electron/services/screen/BrowserPageCrop.ts   |  39 ++--
+ electron/services/screen/ImageHashService.ts  |  15 +-
+ electron/services/screen/ImageOptimizer.ts    |  63 +++---
+ electron/services/screen/OcrProvider.ts       |  67 +++---
+ electron/services/screen/PerceptualHash.ts    |  37 ++--
+ .../screen/ScreenshotDescriptionStore.ts      |  17 +-
+ .../screen/VisionProviderFallbackChain.ts     |   4 +-
+ electron/services/screen/imageFs.ts           |  54 +++++
+ .../services/screen/legacyScreenArtifacts.ts  |  58 +++++
+ electron/services/screen/preparedJpeg.ts      |   6 +-
+ electron/services/screen/volatileImages.ts    | 156 +++++++++++++
+ electron/services/secureWipe.ts               |   3 +
+ 27 files changed, 982 insertions(+), 266 deletions(-)
+ create mode 100644 electron/services/__tests__/NoDiskScreenPipeline.test.mjs
+ create mode 100644 electron/services/__tests__/VolatileImages.test.mjs
+ create mode 100644 electron/services/screen/imageFs.ts
+ create mode 100644 electron/services/screen/legacyScreenArtifacts.ts
+ create mode 100644 electron/services/screen/volatileImages.ts
+
+diff --git a/electron/LLMHelper.ts b/electron/LLMHelper.ts
+index f3789bc7..900b8a66 100644
+--- a/electron/LLMHelper.ts
++++ b/electron/LLMHelper.ts
+@@ -3,7 +3,8 @@ import { GoogleGenAI, ThinkingLevel } from "@google/genai"
+ import Groq from "groq-sdk"
+ import OpenAI from "openai"
+ import Anthropic from "@anthropic-ai/sdk"
+-import fs from "fs"
++import fs from "./services/screen/imageFs" // fs, except captured frames are read from memory (volatileImages.ts)
++import { readImageHeader } from "./services/screen/volatileImages"
+ import os from "os"
+ import path from "path"
+ import { createHash, randomUUID } from "crypto"
+@@ -2509,8 +2510,7 @@ export class LLMHelper {
+       case 'gemini_flash_lite':
+       case 'gemini_flash':
+       case 'gemini_pro': {
+-        const fs = await import('node:fs/promises');
+-        const b64 = await fs.readFile(imagePath, 'base64');
++        const b64 = await fs.promises.readFile(imagePath, 'base64');
+         // Derived, not assumed: ImageOptimizer's format is a per-profile setting
+         // (its type already admits webp), so a literal here is a header that can
+         // contradict the bytes — the same defect fixed in buildOpenAiImageParts.
+@@ -4352,14 +4352,8 @@ ${IMAGE_TRUST_TRAILER}`;
+    * drastically reduces token usage and upload time.
+    */
+   private async processImage(path: string): Promise<{ mimeType: string, data: string }> {
+-    const header = Buffer.alloc(12);
+-    const fh = await fs.promises.open(path, 'r');
+-    let bytesRead = 0;
+-    try {
+-      bytesRead = (await fh.read(header, 0, 12, 0)).bytesRead;
+-    } finally {
+-      await fh.close();
+-    }
++    const header = await readImageHeader(path, 12); // store-aware: a captured frame has no file
++    const bytesRead = header.length;
+     const { imageMimeTypeFromMagic } = require('./utils/curlUtils') as typeof import('./utils/curlUtils');
+     // Only PNG, JPEG, WebP, and GIF. A non-image used to be read whole and
+     // sent upstream whenever sharp refused it.
+diff --git a/electron/ScreenshotHelper.ts b/electron/ScreenshotHelper.ts
+index 0a6b8e9d..9253e4e6 100644
+--- a/electron/ScreenshotHelper.ts
++++ b/electron/ScreenshotHelper.ts
+@@ -9,6 +9,7 @@ import sharp, { type OverlayOptions } from "sharp"
+ import { exec as execShell } from "child_process"
+ import { FORMULA_IMAGE_PREFIX } from "./services/formulaScreenshotHandoff"
+ import { secureWipeFile, secureWipeFileSync, zeroBuffer } from "./services/secureWipe"
++import { putVolatileImage, imageExists, readImageBytes, statImage } from "./services/screen/volatileImages"
+ 
+ // Module-level: promisified shell exec created once per process lifetime.
+ // Uses the shell-capable exec variant (not execFile) because Linux screenshot
+@@ -506,13 +507,9 @@ export class ScreenshotHelper {
+       "extra_screenshots"
+     )
+ 
+-    // Create directories if they don't exist
+-    if (!fs.existsSync(this.screenshotDir)) {
+-      fs.mkdirSync(this.screenshotDir)
+-    }
+-    if (!fs.existsSync(this.extraScreenshotDir)) {
+-      fs.mkdirSync(this.extraScreenshotDir)
+-    }
++    // No directories are created: captured frames are held in memory only
++    // (services/screen/volatileImages.ts), so these are just the path prefixes
++    // validateImagePath() allow-lists. Nothing is ever written under them.
+   }
+ 
+   /**
+@@ -672,19 +669,17 @@ export class ScreenshotHelper {
+       image = image.crop(croppedArea);
+     }
+ 
+-    // Captured bytes live only in `png`; zero it after use, and on a failed
+-    // write remove any partial file (it is NOT in a queue yet, so nothing else
+-    // would wipe it -> residual screen data on disk; worse on Windows).
++    // The PNG goes into the in-memory store and nowhere else: no file, no temp
++    // copy. The store owns the buffer; secureWipe*() zeroes it when the frame
++    // leaves the queue.
+     const png = image.toPNG();
+     try {
+-      await fs.promises.writeFile(outputPath, png);
+-      console.log(`[ScreenshotHelper] Screenshot saved to: ${outputPath}`);
+-    } catch (writeError) {
+-      console.error('[ScreenshotHelper] Failed to write screenshot to disk:', writeError);
+-      await secureWipeFile(outputPath); // remove partial; never throws
+-      throw new Error(`Failed to save screenshot: ${(writeError as Error).message}`);
+-    } finally {
++      putVolatileImage(outputPath, png, { adopt: true });
++      console.log(`[ScreenshotHelper] Screenshot held in memory: ${path.basename(outputPath)}`);
++    } catch (storeError) {
+       zeroBuffer(png);
++      console.error('[ScreenshotHelper] Failed to hold screenshot in memory:', storeError);
++      throw new Error(`Failed to save screenshot: ${(storeError as Error).message}`);
+     }
+   }
+ 
+@@ -694,15 +689,15 @@ export class ScreenshotHelper {
+   private async captureStitchedDesktopArea(outputPath: string, area: Electron.Rectangle): Promise<void> {
+     const captures = await getDisplaysIntersectingSelection(area);
+     const stitchedBuffer = await stitchImages(captures, area);
++    let adopted = false;
+     try {
+-      await fs.promises.writeFile(outputPath, stitchedBuffer);
+-      console.log(`[ScreenshotHelper] Stitched screenshot saved to: ${outputPath}`);
+-    } catch (writeError) {
+-      await secureWipeFile(outputPath); // remove partial; never throws
+-      throw writeError;
++      putVolatileImage(outputPath, stitchedBuffer, { adopt: true });
++      adopted = true;
++      console.log(`[ScreenshotHelper] Stitched screenshot held in memory: ${path.basename(outputPath)}`);
+     } finally {
+-      zeroBuffer(stitchedBuffer); // zero captured bytes after use
+-      for (const c of captures) zeroBuffer(c.imageBuffer); // zero per-display PNGs after stitching
++      if (!adopted) zeroBuffer(stitchedBuffer);
++      // zero per-display PNGs after stitching (a single-display "stitch" returns that PNG itself: now owned by the store)
++      for (const c of captures) if (c.imageBuffer !== stitchedBuffer) zeroBuffer(c.imageBuffer);
+     }
+   }
+ 
+@@ -729,6 +724,24 @@ export class ScreenshotHelper {
+     throw new Error(`Unsupported platform for screenshots: ${platform}`);
+   }
+ 
++  /**
++   * Linux only (gnome-screenshot / scrot write a file). Move that file's bytes
++   * into the in-memory store and securely remove the file, so every platform
++   * ends with the same invariant: no frame on disk once capture returns.
++   */
++  private async adoptDiskCapture(filePath: string): Promise<void> {
++    let bytes: Buffer
++    try {
++      bytes = await fs.promises.readFile(filePath)
++    } catch {
++      return // nothing was written (user cancelled the selection)
++    }
++    // Wipe the on-disk original BEFORE registering the path as a stored frame:
++    // secureWipeFile() treats a registered path as in-memory and would skip the file.
++    await secureWipeFile(filePath)
++    putVolatileImage(filePath, bytes, { adopt: true })
++  }
++
+   public async takeScreenshot(preferredDisplay?: Electron.Display): Promise<string> {
+     try {
+       console.log('[ScreenshotHelper] Taking screenshot...');
+@@ -750,6 +763,7 @@ export class ScreenshotHelper {
+           await this.captureWithDesktopCapturer(screenshotPath, undefined, preferredDisplay);
+         } else {
+           await shellExecAsync(this.getScreenshotCommand(screenshotPath, false))
++          await this.adoptDiskCapture(screenshotPath)
+         }
+ 
+         await this.enqueue(screenshotPath, 'queue')
+@@ -768,6 +782,7 @@ export class ScreenshotHelper {
+           await this.captureWithDesktopCapturer(screenshotPath, undefined, preferredDisplay);
+         } else {
+           await shellExecAsync(this.getScreenshotCommand(screenshotPath, false))
++          await this.adoptDiskCapture(screenshotPath)
+         }
+ 
+         await this.enqueue(screenshotPath, 'extra')
+@@ -804,6 +819,7 @@ export class ScreenshotHelper {
+         console.log('[ScreenshotHelper] Using interactive selection');
+         try {
+           await shellExecAsync(this.getScreenshotCommand(screenshotPath, true))
++          await this.adoptDiskCapture(screenshotPath)
+         } catch (e: any) {
+           console.warn('[ScreenshotHelper] User cancelled selection or error occurred:', e);
+           throw new Error("Selection cancelled")
+@@ -813,8 +829,8 @@ export class ScreenshotHelper {
+       }
+ 
+       // Verify file exists (user might have pressed Esc)
+-      if (!fs.existsSync(screenshotPath)) {
+-        console.warn('[ScreenshotHelper] Screenshot file not found after selection');
++      if (!imageExists(screenshotPath)) {
++        console.warn('[ScreenshotHelper] Screenshot not found after selection');
+         throw new Error("Selection cancelled")
+       }
+ 
+@@ -868,14 +884,7 @@ export class ScreenshotHelper {
+     const which = this.view === 'queue' ? 'queue' : 'extra'
+     const dir = which === 'queue' ? this.screenshotDir : this.extraScreenshotDir
+     const imagePath = path.join(dir, `${prefix}${uuidv4()}.${ext}`)
+-    try {
+-      await fs.promises.writeFile(imagePath, data)
+-    } catch (writeError) {
+-      // Rejected write can leave a partial file; it isn't queued yet, so
+-      // nothing else wipes it -> residual sensitive data. Remove it; rethrow.
+-      await secureWipeFile(imagePath) // never throws
+-      throw writeError
+-    }
++    putVolatileImage(imagePath, data) // own copy in memory; the caller keeps (and may wipe) `data`
+     await this.enqueue(imagePath, which)
+     return imagePath
+   }
+@@ -893,7 +902,7 @@ export class ScreenshotHelper {
+     try {
+       for (const image of images) {
+         const imagePath = path.join(dir, `${FORMULA_IMAGE_PREFIX}${uuidv4()}.${image.ext}`)
+-        await fs.promises.writeFile(imagePath, image.data)
++        putVolatileImage(imagePath, image.data)
+         paths.push(imagePath)
+         if (image.formulas) this.formulaImageRanges.set(imagePath, image.formulas)
+       }
+@@ -975,11 +984,11 @@ export class ScreenshotHelper {
+ 
+     for (let i = 0; i < maxRetries; i++) {
+       try {
+-        if (fs.existsSync(filepath)) {
+-          // Double check file size is > 0
+-          const stats = await fs.promises.stat(filepath)
++        if (imageExists(filepath)) {
++          // Double check size is > 0
++          const stats = await statImage(filepath)
+           if (stats.size > 0) {
+-            const data = await fs.promises.readFile(filepath)
++            const data = await readImageBytes(filepath)
+             try {
+               // eslint-disable-next-line @typescript-eslint/no-var-requires
+               const sharp = require('sharp')
+diff --git a/electron/ipcHandlers.ts b/electron/ipcHandlers.ts
+index 87b62a04..9d54ac98 100644
+--- a/electron/ipcHandlers.ts
++++ b/electron/ipcHandlers.ts
+@@ -2,6 +2,9 @@
+ 
+ import * as crypto from 'crypto';
+ import { prewarmPreparedJpeg } from './services/screen/preparedJpeg';
++import { isVolatileImage, readImageHeaderSync, statImageSync } from './services/screen/volatileImages';
++import { purgeLegacyScreenArtifacts } from './services/screen/legacyScreenArtifacts';
++import { secureWipeFile } from './services/secureWipe';
+ import { repairCapReached, endsInsideFence } from './llm/repairCap';
+ import { AntigravityService, initializeAntigravityLifecycle } from './services/AntigravityService';
+ import { buildEmbeddingConfig } from './rag/embeddingConfigIdentity';
+@@ -706,6 +709,8 @@ export function initializeIpcHandlers(appState: AppState): void {
+   // CALLING window's own compositor output (event.sender), never another
+   // window's, and never the screen.
+   void pruneOldGenieSnapshots();
++  // Older builds left screenshots on disk; frames are memory-only now (volatileImages.ts).
++  void purgeLegacyScreenArtifacts(app.getPath('userData'), os.tmpdir());
+   safeHandle('genie-snapshot:capture', async (event, rect) => {
+     try { return await captureGenieSnapshot(event.sender, rect); } catch { return null; }
+   });
+@@ -2239,6 +2244,16 @@ export function initializeIpcHandlers(appState: AppState): void {
+     }
+     const userDataDir = app.getPath('userData');
+     const requested = path.resolve(filePath);
++    // A captured frame lives only in memory: there is no file to resolve, so the
++    // allow-list is the lexical screenshots/extra_screenshots check.
++    if (isVolatileImage(requested)) {
++      const { validateImagePath } = require('./utils/curlUtils') as typeof import('./utils/curlUtils');
++      if (!validateImagePath(requested, userDataDir).isValid) {
++        console.warn('[IPC] delete-screenshot: path outside screenshot dirs rejected');
++        return { success: false, error: 'Path not allowed' };
++      }
++      return appState.deleteScreenshot(requested);
++    }
+     let realFile: string;
+     try {
+       realFile = fs.realpathSync(requested);
+@@ -8658,11 +8673,9 @@ export function initializeIpcHandlers(appState: AppState): void {
+   const sniffDirectAssistImage = (
+     imagePath: string,
+   ): 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' | null => {
+-    let fd: number | undefined;
+     try {
+-      fd = fs.openSync(imagePath, 'r');
+-      const header = Buffer.alloc(12);
+-      const bytesRead = fs.readSync(fd, header, 0, header.length, 0);
++      const header = readImageHeaderSync(imagePath, 12);
++      const bytesRead = header.length;
+       const isPng = bytesRead >= 8
+         && header.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+       const isJpeg = bytesRead >= 3
+@@ -8679,10 +8692,6 @@ export function initializeIpcHandlers(appState: AppState): void {
+       return null;
+     } catch {
+       return null;
+-    } finally {
+-      if (fd !== undefined) {
+-        try { fs.closeSync(fd); } catch { /* best effort */ }
+-      }
+     }
+   };
+ 
+@@ -8698,6 +8707,23 @@ export function initializeIpcHandlers(appState: AppState): void {
+   ): { ok: true; canonicalPath: string } | { ok: false; rejection: string } => {
+     const { validateImagePath } = require('./utils/curlUtils') as typeof import('./utils/curlUtils');
+     try {
++      // A frame this process captured exists only in memory: nothing to
++      // canonicalize, and nothing outside the store can be named by it. The
++      // lexical screenshots/extra_screenshots allow-list still applies.
++      if (isVolatileImage(rendererPath)) {
++        if (!validateImagePath(rendererPath, userDataDir).isValid) {
++          return { ok: false, rejection: 'An image attachment was rejected.' };
++        }
++        const size = statImageSync(rendererPath).size;
++        if (size <= 0 || size > DIRECT_ASSIST_MAX_IMAGE_BYTES) {
++          return { ok: false, rejection: 'An image attachment has an invalid size or type.' };
++        }
++        const mime = sniffDirectAssistImage(rendererPath);
++        if (!mime || DIRECT_ASSIST_IMAGE_MIMES[path.extname(rendererPath).toLowerCase()] !== mime) {
++          return { ok: false, rejection: 'An attachment is not a supported image.' };
++        }
++        return { ok: true, canonicalPath: path.resolve(rendererPath) };
++      }
+       // Do not trust validateImagePath's original-path fallback: a path can
+       // look allowlisted while a symlink/junction resolves outside userData.
+       // Canonical containment is the authoritative Direct Assist boundary.
+@@ -17930,6 +17956,7 @@ export function initializeIpcHandlers(appState: AppState): void {
+         // never modified. Set NATIVELY_ASSESSMENT_RETRY=off to leave
+         // refusals unretried.
+         let refusalRetry: { cropped: boolean; improved: boolean } | undefined;
++        let croppedRetryImage: string | undefined; // in-memory crop; zeroed once the retry is over
+         if (
+           answer
+           && validatedImagePaths?.length
+@@ -17944,6 +17971,7 @@ export function initializeIpcHandlers(appState: AppState): void {
+               const { screen: electronScreen } = require('electron');
+               const lastImagePath = validatedImagePaths[validatedImagePaths.length - 1];
+               const croppedImagePath = croppedImagePathFor(lastImagePath);
++              croppedRetryImage = croppedImagePath;
+               const crop = await cropToBrowserPageArea(
+                 lastImagePath,
+                 croppedImagePath,
+@@ -17992,6 +18020,8 @@ export function initializeIpcHandlers(appState: AppState): void {
+               }
+             } catch (retryErr: any) {
+               console.warn('[AssessmentRetry] retry with the page-area crop failed:', retryErr?.message ?? retryErr);
++            } finally {
++              if (croppedRetryImage) await secureWipeFile(croppedRetryImage); // never throws
+             }
+           }
+         }
+diff --git a/electron/main.ts b/electron/main.ts
+index a61d6030..0c30b900 100644
+--- a/electron/main.ts
++++ b/electron/main.ts
+@@ -21,6 +21,7 @@ import * as crypto from "crypto"
+ import path from "path"
+ import fs from "fs"
+ import os from "os"
++import { imageExists, wipeAllVolatileImages } from "./services/screen/volatileImages"
+ import { windowsMicBlocker, windowsMicPage } from '../src/lib/micPermissionPolicy.mjs'
+ import { SystemAudioHealthClassifier, peakToPeakInt16LE } from "./audio/systemAudioHealthClassifier.mjs"
+ import { classifySttError } from "./audio/sttErrorClassifier.mjs"
+@@ -9985,7 +9986,7 @@ export class AppState {
+   public takePhoneChatImages(): string[] {
+     const now = Date.now()
+     const fresh = this.phoneImages.filter(
+-      (img) => !img.used && now - img.at < AppState.PHONE_IMAGE_TTL_MS && fs.existsSync(img.path),
++      (img) => !img.used && now - img.at < AppState.PHONE_IMAGE_TTL_MS && imageExists(img.path),
+     )
+     for (const img of fresh) img.used = true
+     return fresh.map((img) => img.path)
+@@ -13214,6 +13215,9 @@ if (process.env.THINKING_MATRIX === '1') {
+     } catch (e) {
+       console.error('[Main] Failed to clear screenshot queues on quit:', e);
+     }
++    // Frames exist only in memory (volatileImages.ts): zero whatever is left —
++    // optimizer outputs, crops, anything a queue did not own.
++    try { wipeAllVolatileImages(); } catch { /* never block quit */ }
+ 
+     // PHASE-2E: mark this as a clean exit so the next-launch marker doesn't
+     // show "previous session crashed". Last write wins — placed at the end
+diff --git a/electron/services/CodexCliService.ts b/electron/services/CodexCliService.ts
+index 93b59829..3938c3e1 100644
+--- a/electron/services/CodexCliService.ts
++++ b/electron/services/CodexCliService.ts
+@@ -42,6 +42,7 @@
+ import fs from 'fs';
+ import path from 'path';
+ import sharp from 'sharp';
++import { readImageBytes } from './screen/volatileImages';
+ import { CodexOAuthService } from './CodexOAuthService';
+ import { isChatGptUnsupportedCodexModel } from './CodexModelCatalog';
+ import { readCodexCliAuth, type CodexCliAuthState } from './CodexCliAuth';
+@@ -511,10 +512,16 @@ export class CodexCliService {
+    */
+   private static async encodeImageForRequest(imagePath: string): Promise<string | null> {
+     try {
+-      const compressed = await sharp(imagePath)
+-        .resize(1920, 1920, { fit: 'inside', withoutEnlargement: true })
+-        .jpeg({ quality: 85 })
+-        .toBuffer();
++      const source = await readImageBytes(imagePath);
++      let compressed: Buffer;
++      try {
++        compressed = await sharp(source)
++          .resize(1920, 1920, { fit: 'inside', withoutEnlargement: true })
++          .jpeg({ quality: 85 })
++          .toBuffer();
++      } finally {
++        source.fill(0); // the frame's private copy is no longer needed
++      }
+       try {
+         return `data:image/jpeg;base64,${compressed.toString('base64')}`;
+       } finally {
+@@ -525,7 +532,7 @@ export class CodexCliService {
+     }
+ 
+     try {
+-      const raw = await fs.promises.readFile(imagePath);
++      const raw = await readImageBytes(imagePath);
+       if (raw.length > RAW_IMAGE_MAX_BYTES) {
+         console.warn(`[CodexCliService] Raw image too large to send (${raw.length} bytes), skipping: ${imagePath}`);
+         return null;
+diff --git a/electron/services/__tests__/CaptureFaultInjection.test.mjs b/electron/services/__tests__/CaptureFaultInjection.test.mjs
+index 397158ec..6a2ef7cc 100644
+--- a/electron/services/__tests__/CaptureFaultInjection.test.mjs
++++ b/electron/services/__tests__/CaptureFaultInjection.test.mjs
+@@ -1,9 +1,9 @@
+ // Fault-injection for the OS capture hook. On macOS (this runs on darwin),
+ // revoked Screen Recording must fail loudly; desktopCapturer.getSources
+-// rejection / empty results must fail loudly; and a PARTIAL screenshot write
+-// (writeFile created bytes then rejected, e.g. ENOSPC) must NOT leave residual
+-// screen data on disk — outputPath isn't in a queue yet, so nothing else wipes
+-// it. Nothing is enqueued on failure. No shell, no network. 
++// rejection / empty results must fail loudly; and a failing disk (ENOSPC on any
++// writeFile) must be irrelevant — frames are held in memory and never written,
++// so there is no partial file to leak. Nothing is enqueued on failure. No shell,
++// no network.
+ import { test, before, after } from 'node:test';
+ import assert from 'node:assert/strict';
+ import path from 'node:path';
+@@ -15,6 +15,7 @@ import Module from 'node:module';
+ const __dirname = path.dirname(fileURLToPath(import.meta.url));
+ const repoRoot = path.resolve(__dirname, '../../../');
+ const bundlePath = path.resolve(repoRoot, 'dist-electron/electron/ScreenshotHelper.js');
++const vol = await import(pathToFileURL(path.resolve(repoRoot, 'dist-electron/electron/services/screen/volatileImages.js')).href);
+ 
+ const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'natively-fault-'));
+ const shotDir = path.join(userDataDir, 'screenshots');
+@@ -82,16 +83,16 @@ test('no screen sources -> loud failure', async () => {
+   } finally { electronStub.desktopCapturer.getSources = prev; helper.clearQueues(); }
+ });
+ 
+-test('partial screenshot write then reject -> partial removed (no residual screen data)', async () => {
++test('disk full (every writeFile rejects ENOSPC) -> capture still succeeds in memory, zero files', async () => {
+   const helper = new ScreenshotHelper('queue');
+   const real = originalWriteFile;
+-  fs.promises.writeFile = async (p, data, ...rest) => {
+-    await real.call(fs.promises, p, Buffer.from(data).subarray(0, 8), ...rest); // create partial
+-    throw new Error('ENOSPC');
+-  };
++  const writes = [];
++  fs.promises.writeFile = async (p) => { writes.push(String(p)); throw new Error('ENOSPC'); };
+   try {
+-    await assert.rejects(() => helper.takeScreenshot(), /Failed to save screenshot|Failed to take screenshot/);
+-    assert.deepEqual(helper.getScreenshotQueue(), []);
+-    assert.deepEqual(pngsIn(), [], 'partial file must be securely removed');
++    const p = await helper.takeScreenshot();
++    assert.deepEqual(writes, [], 'the capture path never writes');
++    assert.deepEqual(helper.getScreenshotQueue(), [p]);
++    assert.ok(vol.isVolatileImage(p), 'the frame is held in memory');
++    assert.deepEqual(pngsIn(), [], 'no residual screen data on disk');
+   } finally { fs.promises.writeFile = real; helper.clearQueues(); }
+ });
+diff --git a/electron/services/__tests__/ClearQueuesSynchronousWipe.test.mjs b/electron/services/__tests__/ClearQueuesSynchronousWipe.test.mjs
+index 6f8d0297..38a47f13 100644
+--- a/electron/services/__tests__/ClearQueuesSynchronousWipe.test.mjs
++++ b/electron/services/__tests__/ClearQueuesSynchronousWipe.test.mjs
+@@ -1,5 +1,5 @@
+ // Regression: ScreenshotHelper.clearQueues() must SYNCHRONOUSLY securely wipe
+-// every queued screenshot before returning. It runs on `before-quit`; the old
++// every queued screenshot before returning (frames are in-memory only now: zeroed and dropped). It runs on `before-quit`; the old
+ // `void secureWipeFile(...)` fire-and-forget let Electron quit before the
+ // zero+unlink finished, leaving residual screen data on disk (Windows
+ // file-locking made it worse). clearQueues is sync + uses secureWipeFileSync,
+@@ -15,6 +15,7 @@ import Module from 'node:module';
+ const __dirname = path.dirname(fileURLToPath(import.meta.url));
+ const repoRoot = path.resolve(__dirname, '../../../');
+ const bundlePath = path.resolve(repoRoot, 'dist-electron/electron/ScreenshotHelper.js');
++const vol = await import(pathToFileURL(path.resolve(repoRoot, 'dist-electron/electron/services/screen/volatileImages.js')).href);
+ 
+ const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'natively-clearq-'));
+ const electronStub = {
+@@ -40,14 +41,17 @@ test('clearQueues synchronously zeroes + unlinks every queued screenshot', async
+   const a = await helper.addExternalImage(Buffer.alloc(256, 7), 'png');
+   const b = await helper.addExternalImage(Buffer.alloc(256, 9), 'png');
+   const c = await helper.addExternalImage(Buffer.alloc(256, 3), 'png', { namePrefix: 'phone-' });
+-  assert.ok(fs.existsSync(a) && fs.existsSync(b) && fs.existsSync(c));
++  assert.ok(vol.isVolatileImage(a) && vol.isVolatileImage(b) && vol.isVolatileImage(c), 'held in memory');
++  assert.ok(!fs.existsSync(a) && !fs.existsSync(b) && !fs.existsSync(c), 'never written to disk');
++  const held = vol.readVolatileImage(a); // private copy, only to prove the frame is readable before the wipe
++  assert.ok(held && held.equals(Buffer.alloc(256, 7)));
+ 
+   const ret = helper.clearQueues(); // NOT awaited — must already be done
+ 
+   assert.equal(ret, undefined);
+-  assert.equal(fs.existsSync(a), false, 'queue screenshot removed synchronously');
+-  assert.equal(fs.existsSync(b), false, 'queue screenshot removed synchronously');
+-  assert.equal(fs.existsSync(c), false, 'formula/external screenshot removed synchronously');
++  assert.equal(vol.isVolatileImage(a), false, 'queue screenshot dropped synchronously');
++  assert.equal(vol.isVolatileImage(b), false, 'queue screenshot dropped synchronously');
++  assert.equal(vol.isVolatileImage(c), false, 'formula/external screenshot dropped synchronously');
+   assert.deepEqual(helper.getScreenshotQueue(), []);
+   assert.deepEqual(helper.getExtraScreenshotQueue(), []);
+ });
+diff --git a/electron/services/__tests__/ImageOptimizer.test.mjs b/electron/services/__tests__/ImageOptimizer.test.mjs
+index b046ebef..52981d00 100644
+--- a/electron/services/__tests__/ImageOptimizer.test.mjs
++++ b/electron/services/__tests__/ImageOptimizer.test.mjs
+@@ -10,6 +10,7 @@ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+ import path from 'node:path';
+ import fs from 'node:fs/promises';
++import fsSync from 'node:fs';
+ import os from 'node:os';
+ import { fileURLToPath, pathToFileURL } from 'node:url';
+ import sharp from 'sharp';
+@@ -18,6 +19,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
+ const root = path.resolve(__dirname, '../../..');
+ const screenDir = path.join(root, 'dist-electron/electron/services/screen');
+ 
++// Optimized frames are held in memory (volatileImages.ts) under a virtual path: never a file.
++const vol = await import(pathToFileURL(path.join(screenDir, 'volatileImages.js')).href);
++const held = (p) => vol.isVolatileImage(p);
++const onDisk = (p) => fsSync.existsSync(p);
++
+ async function loadOptimizer() {
+   const mod = await import(pathToFileURL(path.join(screenDir, 'ImageOptimizer.js')).href);
+   return mod.ImageOptimizer;
+@@ -118,7 +124,7 @@ test('output JPEG has no EXIF metadata', async () => {
+   const src = await ensureBigPng();
+ 
+   const out = await optimizer.optimize(src, { profile: 'balanced' });
+-  const meta = await sharp(out.path).metadata();
++  const meta = await sharp(await vol.readImageBytes(out.path)).metadata();
+ 
+   // Sharp's default behavior is to drop EXIF unless withMetadata() is called.
+   // We never call it, so EXIF must be absent (undefined or empty buffer).
+@@ -135,12 +141,12 @@ test('cleanupAll removes every temp file owned by the optimizer', async () => {
+   const a = await optimizer.optimize(src, { profile: 'balanced', cacheKey: 'a' });
+   const b = await optimizer.optimize(src, { profile: 'technical', cacheKey: 'b' });
+ 
+-  await fs.access(a.path);
+-  await fs.access(b.path);
++  assert.ok(held(a.path) && held(b.path), 'outputs are held in memory');
++  assert.ok(!onDisk(a.path) && !onDisk(b.path), 'and never written to disk');
+ 
+   await optimizer.cleanupAll();
+-  await assert.rejects(() => fs.access(a.path), 'a.path should be unlinked after cleanupAll');
+-  await assert.rejects(() => fs.access(b.path), 'b.path should be unlinked after cleanupAll');
++  assert.equal(held(a.path), false, 'a.path should be zeroed and dropped after cleanupAll');
++  assert.equal(held(b.path), false, 'b.path should be zeroed and dropped after cleanupAll');
+ });
+ 
+ test('getBase64 returns base64-encoded buffer matching file contents', async () => {
+@@ -150,26 +156,32 @@ test('getBase64 returns base64-encoded buffer matching file contents', async ()
+ 
+   const out = await optimizer.optimize(src, { profile: 'fast' });
+   const b64 = await optimizer.getBase64(out);
+-  const expected = (await fs.readFile(out.path)).toString('base64');
++  const expected = (await vol.readImageBytes(out.path)).toString('base64');
+ 
+   assert.equal(b64, expected);
+   await optimizer.cleanupAll();
+ });
+ 
+-test('fault-injection: partial optimized write then reject -> partial temp removed', async () => {
++test('disk-trace: an optimized frame is never written, even to its own temp dir', async () => {
+   const Optimizer = await loadOptimizer();
+-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'image-opt-partial-'));
++  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'image-opt-notrace-'));
+   const optimizer = new Optimizer(tmp);
+   const src = await ensureBigPng();
+ 
++  const writes = [];
+   const realWriteFile = fs.writeFile;
+-  fs.writeFile = async (p, data, ...rest) => { await realWriteFile(p, Buffer.from(data).subarray(0, 8), ...rest); throw new Error('ENOSPC'); };
++  const realSyncWrite = fsSync.writeFileSync;
++  fs.writeFile = async (p, ...rest) => { writes.push(String(p)); return realWriteFile(p, ...rest); };
++  fsSync.writeFileSync = (p, ...rest) => { writes.push(String(p)); return realSyncWrite(p, ...rest); };
+   try {
+-    await assert.rejects(() => optimizer.optimize(src, { profile: 'fast' }), /ENOSPC/);
+-    const leftovers = (await fs.readdir(tmp)).filter((f) => !f.startsWith('.'));
+-    assert.deepEqual(leftovers, [], 'no partial optimized temp left behind');
++    const out = await optimizer.optimize(src, { profile: 'fast' });
++    assert.ok(held(out.path), 'held in memory');
++    assert.deepEqual(writes, [], 'no write of any kind');
++    assert.deepEqual((await fs.readdir(tmp)).filter((f) => !f.startsWith('.')), [], 'the temp dir stays empty');
++    assert.ok(!onDisk(out.path));
+   } finally {
+     fs.writeFile = realWriteFile;
++    fsSync.writeFileSync = realSyncWrite;
+     await fs.rm(tmp, { recursive: true, force: true });
+     await optimizer.cleanupAll();
+   }
+@@ -181,11 +193,11 @@ test('cleanupAll securely removes uncached one-shot outputs too', async () => {
+   const src = await ensureBigPng();
+ 
+   const out = await optimizer.optimize(src, { profile: 'fast' });
+-  await fs.access(out.path);
++  assert.ok(held(out.path));
+   assert.equal(optimizer.getCacheStats().ownedFiles, 1);
+ 
+   await optimizer.cleanupAll();
+-  await assert.rejects(() => fs.access(out.path), 'uncached output should be unlinked after cleanupAll');
++  assert.equal(held(out.path), false, 'uncached output should be zeroed and dropped after cleanupAll');
+   assert.equal(optimizer.getCacheStats().ownedFiles, 0);
+ });
+ 
+@@ -196,7 +208,7 @@ test('cleanup removes a cached output and invalidates its cache entry', async ()
+ 
+   const out = await optimizer.optimize(src, { profile: 'fast', cacheKey: 'cleanup-cache' });
+   await optimizer.cleanup(out);
+-  await assert.rejects(() => fs.access(out.path));
++  assert.equal(held(out.path), false);
+   assert.equal(optimizer.getCacheStats().entries, 0);
+   assert.equal(optimizer.getCacheStats().ownedFiles, 0);
+ 
+@@ -217,11 +229,11 @@ test('shared cached output is reference-counted until every caller cleans up', a
+   assert.equal(first.path, second.path);
+ 
+   await optimizer.cleanup(first);
+-  await fs.access(second.path);
++  assert.ok(held(second.path));
+   assert.equal(optimizer.getCacheStats().ownedFiles, 1);
+ 
+   await optimizer.cleanup(second);
+-  await assert.rejects(() => fs.access(second.path));
++  assert.equal(held(second.path), false);
+   assert.equal(optimizer.getCacheStats().ownedFiles, 0);
+ });
+ 
+diff --git a/electron/services/__tests__/ImagePathValidation.test.mjs b/electron/services/__tests__/ImagePathValidation.test.mjs
+index 62c8c9f0..68f9683b 100644
+--- a/electron/services/__tests__/ImagePathValidation.test.mjs
++++ b/electron/services/__tests__/ImagePathValidation.test.mjs
+@@ -151,7 +151,8 @@ test('gemini chat handlers and delete-screenshot enforce screenshot-dir containm
+ 
+   const helper = read('electron/LLMHelper.ts');
+   const processStart = helper.indexOf('private async processImage(');
+-  const processEnd = helper.indexOf('private async buildOpenAiImageParts');
++  // End before the doc comment that introduces buildOpenAiImageParts (it talks about readFile).
++  const processEnd = helper.lastIndexOf('/**', helper.indexOf('private async buildOpenAiImageParts'));
+   const processBody = helper.slice(processStart, processEnd);
+   assert.match(processBody, /imageMimeTypeFromMagic/);
+   assert.doesNotMatch(processBody, /readFile/);
+diff --git a/electron/services/__tests__/NoDiskScreenPipeline.test.mjs b/electron/services/__tests__/NoDiskScreenPipeline.test.mjs
+new file mode 100644
+index 00000000..d1045f2d
+--- /dev/null
++++ b/electron/services/__tests__/NoDiskScreenPipeline.test.mjs
+@@ -0,0 +1,208 @@
++// Disk-trace for the screen pipeline: capture -> queue -> preview -> dHash dedupe ->
++// optimizer -> vision provider -> usage preview -> cleanup. Every filesystem WRITE
++// primitive is traced; the run must produce ZERO writes and leave no file anywhere
++// under the (temp) userData dir or the OS temp dir namespaces older builds used.
++// Covers the invariant "captured frames live only in volatile memory" with the real
++// compiled modules and a mocked Electron surface. Platform-agnostic (node:path/fs only).
++
++import { test, before, after } from 'node:test';
++import assert from 'node:assert/strict';
++import path from 'node:path';
++import os from 'node:os';
++import fs from 'node:fs';
++import Module from 'node:module';
++import { fileURLToPath, pathToFileURL } from 'node:url';
++import sharp from 'sharp';
++
++const __dirname = path.dirname(fileURLToPath(import.meta.url));
++const repoRoot = path.resolve(__dirname, '../../../');
++const dist = (...p) => pathToFileURL(path.resolve(repoRoot, 'dist-electron', 'electron', ...p)).href;
++
++const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'natively-nodisk-'));
++process.env.NATIVELY_TEST_USER_DATA = userDataDir;
++
++// A real 1600x900 PNG with structure (so dHash/JPEG have something to chew on).
++async function makeFrame(seed) {
++  const w = 1600, h = 900;
++  const raw = Buffer.alloc(w * h * 3);
++  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
++    const i = (y * w + x) * 3;
++    // seed 0: brightness rises left->right; seed 1 mirrors it. dHash compares horizontal neighbours, so the two differ.
++    const gx = seed === 0 ? x : w - 1 - x;
++    raw[i] = (gx * 255 / w) | 0; raw[i + 1] = (y * 255 / h) & 255; raw[i + 2] = (gx ^ y) & 255;
++  }
++  return sharp(raw, { raw: { width: w, height: h, channels: 3 } }).png().toBuffer();
++}
++
++const DISPLAY = { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1600, height: 900 } };
++let currentPng;
++const electronStub = {
++  app: { getPath: () => userDataDir, isReady: () => true, on: () => {}, isPackaged: false },
++  desktopCapturer: {
++    getSources: async () => [{
++      id: 'screen:0', name: 'Entire Screen', display_id: '1',
++      thumbnail: { getSize: () => ({ width: 1600, height: 900 }), crop() { return this; }, toPNG: () => Buffer.from(currentPng), isEmpty: () => false },
++    }],
++  },
++  screen: { getPrimaryDisplay: () => DISPLAY, getAllDisplays: () => [DISPLAY] },
++  systemPreferences: { getMediaAccessStatus: () => 'granted' },
++};
++
++// ── write tracer ──────────────────────────────────────────────────────────────
++const writes = [];
++const restores = [];
++function trace(obj, name, label = name) {
++  const real = obj[name];
++  if (typeof real !== 'function') return;
++  obj[name] = function traced(...args) {
++    writes.push(`${label}:${String(args[0])}`);
++    return real.apply(this, args);
++  };
++  restores.push(() => { obj[name] = real; });
++}
++function traceOpen(obj, name, label) {
++  const real = obj[name];
++  obj[name] = function traced(p, flags, ...rest) {
++    if (typeof flags === 'string' && /[wa+]/.test(flags)) writes.push(`${label}(${flags}):${String(p)}`);
++    return real.call(this, p, flags, ...rest);
++  };
++  restores.push(() => { obj[name] = real; });
++}
++
++const originalLoad = Module._load;
++let ScreenshotHelper, mods;
++
++before(async () => {
++  Module._load = function (request, parent, isMain) {
++    if (request === 'electron') return electronStub;
++    return originalLoad.call(this, request, parent, isMain);
++  };
++  ({ ScreenshotHelper } = await import(dist('ScreenshotHelper.js')));
++  mods = {
++    vol: await import(dist('services/screen/volatileImages.js')),
++    hash: await import(dist('services/screen/PerceptualHash.js')),
++    opt: await import(dist('services/screen/ImageOptimizer.js')),
++    imageHash: await import(dist('services/screen/ImageHashService.js')),
++    prepared: await import(dist('services/screen/preparedJpeg.js')),
++    previews: await import(dist('services/meeting/usagePreviews.js')),
++    store: await import(dist('services/screen/ScreenshotDescriptionStore.js')),
++    sus: await import(dist('services/screen/ScreenUnderstandingService.js')),
++  };
++  for (const n of ['writeFile', 'writeFileSync', 'appendFile', 'appendFileSync', 'createWriteStream', 'copyFile', 'copyFileSync', 'rename', 'renameSync', 'mkdir', 'mkdirSync', 'mkdtemp', 'mkdtempSync', 'symlink', 'symlinkSync', 'truncate', 'truncateSync']) trace(fs, n, `fs.${n}`);
++  for (const n of ['writeFile', 'appendFile', 'copyFile', 'rename', 'mkdir', 'mkdtemp', 'symlink', 'truncate']) trace(fs.promises, n, `fs.promises.${n}`);
++  traceOpen(fs, 'openSync', 'fs.openSync');
++  traceOpen(fs, 'open', 'fs.open');
++  traceOpen(fs.promises, 'open', 'fs.promises.open');
++  trace(Object.getPrototypeOf(sharp()), 'toFile', 'sharp.toFile');
++});
++
++after(() => {
++  Module._load = originalLoad;
++  for (const r of restores.reverse()) r();
++  fs.rmSync(userDataDir, { recursive: true, force: true });
++});
++
++const listTree = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }) : []);
++
++test('capture -> preview -> dedupe -> optimize -> vision -> usage preview -> cleanup writes ZERO bytes to disk', async () => {
++  // Older builds left optimizer output in <tmp>/app-vision-optimized (this machine had 398 such files
++  // before the fix); the purge test below covers removing them. Here: the run must ADD nothing.
++  const legacyOptDir = path.join(os.tmpdir(), 'app-vision-optimized');
++  const optBefore = listTree(legacyOptDir).sort();
++  const helper = new ScreenshotHelper('queue');
++  const optimizer = new mods.opt.ImageOptimizer();
++  const sentToProvider = [];
++
++  // Three captures: A, A again (duplicate), B (changed).
++  currentPng = await makeFrame(0);
++  const a1 = await helper.takeScreenshot();
++  const a2 = await helper.takeScreenshot();
++  currentPng = await makeFrame(1);
++  const b = await helper.takeScreenshot();
++  for (const p of [a1, a2, b]) {
++    assert.ok(mods.vol.isVolatileImage(p), 'frame held in memory');
++    assert.equal(fs.existsSync(p), false, 'no file at the frame path');
++  }
++
++  // Preview the overlay shows.
++  const preview = await helper.getImagePreview(a1);
++  assert.match(preview, /^data:image\/jpeg;base64,/);
++
++  // dHash dedupe drops the exact duplicate, keeps the changed frame.
++  const kept = await mods.hash.dedupeUnchangedFrames([a1, a2, b]);
++  assert.deepEqual(kept, [a1, b]);
++  assert.equal(typeof (await mods.imageHash.ImageHashService.prototype.computeHash.call({}, a1)), 'string');
++  assert.ok(await mods.imageHash.ImageHashService.prototype.quickHash.call({}, a1));
++  assert.ok(await mods.store.hashImageFileAsync(a1));
++  assert.ok(mods.store.hashImageFile(a1));
++
++  // The provider call path: ScreenUnderstandingService -> chain -> optimizer -> provider.invoke.
++  const service = new mods.sus.ScreenUnderstandingService(optimizer);
++  const result = await service.understand({
++    modeId: 'm', userAction: 'manual_use_screen', qualityMode: 'balanced', imagePaths: kept,
++    providerPolicy: {
++      __providersOverride: [{
++        id: 'fake', displayName: 'Fake', isLocal: false, isConfigured: true, supportsVision: true,
++        scopeAllowsScreenshots: true, hint: 'generic',
++        invoke: async ({ optimized }) => {
++          const b64 = await optimizer.getBase64(optimized);
++          sentToProvider.push(b64.length);
++          return '{"visibleSummary":"ok","extractedText":"ok","screenType":"ui"}';
++        },
++      }],
++    },
++  });
++  assert.equal(result.status, 'available', JSON.stringify(result.warnings));
++  assert.equal(sentToProvider.length, 1);
++  assert.ok(sentToProvider[0] > 100, 'the provider received real JPEG bytes');
++
++  // Prewarmed upload JPEG + usage preview (both decode the frame).
++  const jpeg = await mods.prepared.preparedJpeg(b, { edge: 1280, quality: 80 });
++  assert.ok(jpeg.length > 100);
++  const usage = await mods.previews.makeUsagePreviews([a1, b]);
++  assert.equal(usage.length, 2);
++
++  // Cleanup: queue clear + optimizer clear leaves nothing held.
++  await optimizer.cleanupAll();
++  helper.clearQueues();
++  mods.vol.wipeAllVolatileImages();
++  assert.deepEqual(mods.vol.volatileImageStats(), { entries: 0, bytes: 0 });
++
++  // THE DISK TRACE.
++  assert.deepEqual(writes, [], `no filesystem write may occur on the screen path:\n${writes.join('\n')}`);
++  assert.deepEqual(listTree(userDataDir), [], 'userData stays empty: no screenshots/ or extra_screenshots/ directory');
++  assert.deepEqual(listTree(legacyOptDir).sort(), optBefore, 'the optimizer wrote nothing to its old temp directory');
++});
++
++test('legacy residue from older builds is zeroed and removed at start-up', async () => {
++  const { purgeLegacyScreenArtifacts } = await import(dist('services/screen/legacyScreenArtifacts.js'));
++  const ud = fs.mkdtempSync(path.join(os.tmpdir(), 'natively-legacy-ud-'));
++  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'natively-legacy-tmp-'));
++  try {
++    fs.mkdirSync(path.join(ud, 'screenshots'));
++    fs.mkdirSync(path.join(ud, 'extra_screenshots'));
++    fs.mkdirSync(path.join(tmp, 'app-vision-optimized'));
++    fs.writeFileSync(path.join(ud, 'screenshots', 'a.png'), Buffer.alloc(1024, 1));
++    fs.writeFileSync(path.join(ud, 'extra_screenshots', 'b.png'), Buffer.alloc(1024, 2));
++    fs.writeFileSync(path.join(tmp, 'app-vision-optimized', 'c.jpg'), Buffer.alloc(1024, 3));
++    const uuid = '123e4567-e89b-12d3-a456-426614174000';
++    fs.writeFileSync(path.join(tmp, `app-ocr-${uuid}.png`), Buffer.alloc(16, 4));
++    fs.writeFileSync(path.join(tmp, `ocr-${uuid}.png`), Buffer.alloc(16, 5));
++    fs.writeFileSync(path.join(tmp, 'someone-elses.png'), Buffer.alloc(16, 6)); // not ours: must survive
++    fs.writeFileSync(path.join(ud, 'keep.json'), '{}'); // not a screenshot dir: must survive
++
++    const n = await purgeLegacyScreenArtifacts(ud, tmp);
++    assert.equal(n, 5);
++    assert.equal(fs.existsSync(path.join(ud, 'screenshots')), false);
++    assert.equal(fs.existsSync(path.join(ud, 'extra_screenshots')), false);
++    assert.equal(fs.existsSync(path.join(tmp, 'app-vision-optimized')), false);
++    assert.equal(fs.existsSync(path.join(tmp, `app-ocr-${uuid}.png`)), false);
++    assert.equal(fs.existsSync(path.join(tmp, `ocr-${uuid}.png`)), false);
++    assert.ok(fs.existsSync(path.join(tmp, 'someone-elses.png')), 'foreign temp files are never touched');
++    assert.ok(fs.existsSync(path.join(ud, 'keep.json')), 'non-screenshot userData is never touched');
++    assert.equal(await purgeLegacyScreenArtifacts(ud, tmp), 0, 'idempotent');
++  } finally {
++    fs.rmSync(ud, { recursive: true, force: true });
++    fs.rmSync(tmp, { recursive: true, force: true });
++  }
++});
+diff --git a/electron/services/__tests__/OcrProviderSecureWipe.test.mjs b/electron/services/__tests__/OcrProviderSecureWipe.test.mjs
+index f595a9ba..4fd5eb1b 100644
+--- a/electron/services/__tests__/OcrProviderSecureWipe.test.mjs
++++ b/electron/services/__tests__/OcrProviderSecureWipe.test.mjs
+@@ -1,7 +1,7 @@
+-// OcrProvider temp-image hygiene. `recognizeBuffer` writes a temp PNG to
+-// os.tmpdir(); `prepareImageForOcr` downscales large screenshots to a temp
+-// PNG. Both must SECURELY wipe (zero+unlink) temp, and a partial write must
+-// not leave residual screen data. Legacy OCR path; this tests hygiene only.
++// OcrProvider hygiene. OCR used to write a temp PNG to os.tmpdir() (both for
++// recognizeBuffer and for the downscaled copy of a large screenshot). It now
++// works on bytes only: nothing is written, so there is nothing to wipe.
++// This tests hygiene only (no recognition: tesseract needs its language data).
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+ import os from 'node:os';
+@@ -11,33 +11,35 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
+ 
+ const __dirname = path.dirname(fileURLToPath(import.meta.url));
+ const repoRoot = path.resolve(__dirname, '../../../');
++const vol = await import(pathToFileURL(path.resolve(repoRoot, 'dist-electron/electron/services/screen/volatileImages.js')).href);
+ const mod = await import(pathToFileURL(path.resolve(repoRoot, 'dist-electron/electron/services/screen/OcrProvider.js')).href);
+ 
+ const OK = { text: 'x', lines: [], confidence: 1, provider: 'stub', durationMs: 0 };
+ 
+ class StubAdapter extends mod.TesseractOcrAdapter {
+-  calledWith = null;
+-  async recognize(p) { this.calledWith = p; return OK; }
++  got = null;
++  async recognizeBuffer(b) { this.got = Buffer.from(b); return OK; }
+ }
+ 
+ const tmpOcr = () => fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('ocr-') && f.endsWith('.png') || f.startsWith('app-ocr-') && f.endsWith('.png'));
+ 
+-test('recognizeBuffer securely removes temp after use', async () => {
+-  const before = tmpOcr();
+-  const a = new StubAdapter();
+-  await a.recognizeBuffer(Buffer.alloc(32, 1));
+-  assert.ok(a.calledWith && a.calledWith.includes('ocr-'), 'recognized the temp');
+-  assert.deepEqual(tmpOcr(), before, 'no temp left');
+-});
+-
+-test('recognizeBuffer partial write then reject -> temp removed, recognize not called', async () => {
++test('recognize(path) of an in-memory frame hands the bytes straight over; no temp file, no write', async () => {
+   const before = tmpOcr();
+   const a = new StubAdapter();
++  const frame = path.join(os.tmpdir(), 'app-vision-optimized', 'frame-under-test.png');
++  vol.putVolatileImage(frame, Buffer.alloc(32, 5));
++  const writes = [];
+   const real = fs.promises.writeFile;
+-  fs.promises.writeFile = async (p, d, ...r) => { await real.call(fs.promises, p, Buffer.from(d).subarray(0, 8), ...r); throw new Error('ENOSPC'); };
++  fs.promises.writeFile = async (p, ...r) => { writes.push(String(p)); throw new Error('ENOSPC'); };
+   try {
+-    await assert.rejects(() => a.recognizeBuffer(Buffer.alloc(32, 1)), /ENOSPC/);
+-    assert.equal(a.calledWith, null, 'recognize not called');
+-    assert.deepEqual(tmpOcr(), before, 'no partial temp left');
+-  } finally { fs.promises.writeFile = real; }
++    await a.recognize(frame);
++    assert.ok(a.got && a.got.equals(Buffer.alloc(32, 5)), 'recognizer received the frame bytes');
++    assert.deepEqual(writes, [], 'nothing written');
++    assert.deepEqual(tmpOcr(), before, 'no temp left');
++  } finally { fs.promises.writeFile = real; vol.wipeVolatileImage(frame); }
++});
++
++test('static guard: OcrProvider never touches the filesystem for image bytes', () => {
++  const src = fs.readFileSync(path.resolve(repoRoot, 'electron/services/screen/OcrProvider.ts'), 'utf8');
++  assert.doesNotMatch(src, /tmpdir\(\)|writeFile|\.toFile\(|createWriteStream/);
+ });
+diff --git a/electron/services/__tests__/ScreenshotCaptureRuntime.test.mjs b/electron/services/__tests__/ScreenshotCaptureRuntime.test.mjs
+index c1c30177..55050c74 100644
+--- a/electron/services/__tests__/ScreenshotCaptureRuntime.test.mjs
++++ b/electron/services/__tests__/ScreenshotCaptureRuntime.test.mjs
+@@ -30,10 +30,13 @@ import path from 'node:path';
+ import os from 'node:os';
+ import fs from 'node:fs';
+ import Module from 'node:module';
+-import { fileURLToPath } from 'node:url';
++import { fileURLToPath, pathToFileURL } from 'node:url';
+ 
+ const __dirname = path.dirname(fileURLToPath(import.meta.url));
+ const COMPILED = path.resolve(__dirname, '../../../dist-electron/electron/ScreenshotHelper.js');
++const VOLATILE = path.resolve(__dirname, '../../../dist-electron/electron/services/screen/volatileImages.js');
++// Captured frames are held in memory (volatileImages.ts), never written: tests read them back from the store.
++const { readImageBytes, isVolatileImage, volatileImageStats } = await import(pathToFileURL(VOLATILE).href);
+ 
+ // ---- Minimal nativeImage-shaped thumbnail stub ---------------------------------
+ // Records every crop() call and produces a deterministic "PNG" whose byte length
+@@ -67,7 +70,7 @@ const DISPLAY = { id: 1, scaleFactor: 2, bounds: BOUNDS };
+ // Mutable capture-control state the fake desktopCapturer reads.
+ let currentThumbnail;
+ let getSourcesCalls;
+-let writtenFiles; // { path, buffer } records for every fs.writeFile the SUT performs
++let writtenFiles; // every fs.promises.writeFile the SUT performs: must stay EMPTY (no frame is ever written)
+ 
+ function makeFakeElectron() {
+   return {
+@@ -127,16 +130,13 @@ beforeEach(() => {
+   writtenFiles = [];
+ });
+ 
+-// Wrap fs.promises.writeFile so we observe exactly what the SUT writes to disk.
+-// We DO write real bytes (to the SUT's own temp userData dir) because
+-// takeSelectiveScreenshot() verifies the file exists post-write (fs.existsSync)
+-// and throws "Selection cancelled" if it's missing. We track and clean them up.
++// Wrap fs.promises.writeFile to PROVE no frame is written to disk: the capture
++// must land in the in-memory store only. A write here is a failure.
+ function interceptWrites() {
+   const origWrite = fs.promises.writeFile;
+-  fs.promises.writeFile = async (p, data) => {
+-    const buffer = Buffer.from(data);
+-    writtenFiles.push({ path: String(p), buffer });
+-    return origWrite.call(fs.promises, p, buffer); // real write so existsSync passes
++  fs.promises.writeFile = async (p, data, ...rest) => {
++    writtenFiles.push({ path: String(p), buffer: Buffer.from(data) });
++    return origWrite.call(fs.promises, p, data, ...rest);
+   };
+   return () => {
+     fs.promises.writeFile = origWrite;
+@@ -162,9 +162,11 @@ describe('captureWithDesktopCapturer runtime (single display, mocked Electron)',
+       const outPath = await helper.takeSelectiveScreenshot(area);
+ 
+       assert.ok(outPath, 'should return a screenshot path');
+-      assert.equal(writtenFiles.length, 1, 'exactly one file must be written');
++      assert.equal(writtenFiles.length, 0, 'nothing may be written to disk');
++      assert.ok(isVolatileImage(outPath), 'the frame is held in memory');
++      assert.equal(fs.existsSync(outPath), false, 'and no file exists at its path');
+ 
+-      const dims = decodeWritten(writtenFiles[0].buffer);
++      const dims = decodeWritten(await readImageBytes(outPath));
+       // At 1× the crop equals the logical selection — 40×40, NOT 1440×900.
+       assert.deepEqual(dims, { w: 40, h: 40 }, 'written image must be the 40×40 crop, not the full screen');
+ 
+@@ -188,10 +190,10 @@ describe('captureWithDesktopCapturer runtime (single display, mocked Electron)',
+     try {
+       const helper = new ScreenshotHelper('queue');
+       const area = { x: 1400, y: 860, width: 40, height: 40 };
+-      await helper.takeSelectiveScreenshot(area);
++      const outPath2x = await helper.takeSelectiveScreenshot(area);
+ 
+-      assert.equal(writtenFiles.length, 1);
+-      const dims = decodeWritten(writtenFiles[0].buffer);
++      assert.equal(writtenFiles.length, 0, 'nothing may be written to disk');
++      const dims = decodeWritten(await readImageBytes(outPath2x));
+       // 2× thumbnail => the same logical selection is 80×80 native pixels.
+       assert.deepEqual(dims, { w: 80, h: 80 }, 'native-2× crop must be 80×80');
+       assert.deepEqual(currentThumbnail.cropCalls[0], { x: 2800, y: 1720, width: 80, height: 80 });
+@@ -203,6 +205,7 @@ describe('captureWithDesktopCapturer runtime (single display, mocked Electron)',
+   test('Fix #2: empty crop THROWS "Region capture failed", writes NO file, never crops', async () => {
+     currentThumbnail = makeThumbnail(BOUNDS.width, BOUNDS.height); // 1×
+     const restore = interceptWrites();
++    const heldBefore = volatileImageStats().entries;
+     try {
+       const helper = new ScreenshotHelper('queue');
+       // Selection origin sits entirely off the right edge of the display → empty crop.
+@@ -217,8 +220,9 @@ describe('captureWithDesktopCapturer runtime (single display, mocked Electron)',
+         'must reject on an empty crop'
+       );
+ 
+-      // The CRITICAL invariant: nothing was written to disk.
++      // The CRITICAL invariant: nothing was written to disk, and nothing was kept in memory.
+       assert.equal(writtenFiles.length, 0, 'no file may be written on a failed crop');
++      assert.equal(volatileImageStats().entries, heldBefore, 'no frame may be held after a failed crop');
+       // And the thumbnail was never cropped (we threw before crop()).
+       assert.equal(currentThumbnail.cropCalls.length, 0, 'crop() must not be called for an empty crop');
+     } finally {
+@@ -259,9 +263,9 @@ describe('captureWithDesktopCapturer runtime (single display, mocked Electron)',
+       const helper = new ScreenshotHelper('queue');
+       const outPath = await helper.takeScreenshot(); // no area
+       assert.ok(outPath);
+-      assert.equal(writtenFiles.length, 1);
+-      const dims = decodeWritten(writtenFiles[0].buffer);
+-      assert.deepEqual(dims, { w: BOUNDS.width, h: BOUNDS.height }, 'full capture writes the whole thumbnail');
++      assert.equal(writtenFiles.length, 0, 'nothing may be written to disk');
++      const dims = decodeWritten(await readImageBytes(outPath));
++      assert.deepEqual(dims, { w: BOUNDS.width, h: BOUNDS.height }, 'full capture holds the whole thumbnail');
+       assert.equal(currentThumbnail.cropCalls.length, 0, 'no crop when no area is given');
+     } finally {
+       restore();
+diff --git a/electron/services/__tests__/ScreenshotQueueExternalImage2026_09_27.test.mjs b/electron/services/__tests__/ScreenshotQueueExternalImage2026_09_27.test.mjs
+index 9d790798..3b62f52e 100644
+--- a/electron/services/__tests__/ScreenshotQueueExternalImage2026_09_27.test.mjs
++++ b/electron/services/__tests__/ScreenshotQueueExternalImage2026_09_27.test.mjs
+@@ -21,6 +21,7 @@ import Module from 'node:module';
+ 
+ const __dirname = path.dirname(fileURLToPath(import.meta.url));
+ const repoRoot = path.resolve(__dirname, '../../../');
++const vol = await import(pathToFileURL(path.resolve(repoRoot, 'dist-electron/electron/services/screen/volatileImages.js')).href);
+ const bundlePath = process.env.SCREENSHOT_HELPER_BUNDLE
+   ? path.resolve(process.env.SCREENSHOT_HELPER_BUNDLE)
+   : path.resolve(repoRoot, 'dist-electron/electron/ScreenshotHelper.js');
+@@ -56,7 +57,8 @@ describe('external images join the screenshot queue', () => {
+     const p = await helper.addExternalImage(JPEG, 'jpg');
+     assert.equal(path.dirname(p), path.join(userDataDir, 'screenshots'));
+     assert.match(path.basename(p), /^[0-9a-f-]{36}\.jpg$/);
+-    assert.ok(fs.readFileSync(p).equals(JPEG));
++    assert.ok((await vol.readImageBytes(p)).equals(JPEG), 'bytes intact, read back from memory');
++    assert.equal(fs.existsSync(p), false, 'and no file exists');
+     assert.deepEqual(helper.getScreenshotQueue(), [p]);
+     const png = await helper.addExternalImage(JPEG, 'png');
+     assert.ok(png.endsWith('.png'));
+@@ -68,9 +70,9 @@ describe('external images join the screenshot queue', () => {
+     const paths = [];
+     for (let i = 0; i < 7; i++) paths.push(await helper.addExternalImage(JPEG, 'jpg'));
+     assert.deepEqual(helper.getScreenshotQueue(), paths.slice(2));
+-    assert.equal(fs.existsSync(paths[0]), false, 'oldest deleted');
+-    assert.equal(fs.existsSync(paths[1]), false, 'second-oldest deleted');
+-    for (const p of paths.slice(2)) assert.ok(fs.existsSync(p), 'newest five kept');
++    assert.equal(vol.isVolatileImage(paths[0]), false, 'oldest dropped');
++    assert.equal(vol.isVolatileImage(paths[1]), false, 'second-oldest dropped');
++    for (const p of paths.slice(2)) assert.ok(vol.isVolatileImage(p), 'newest five kept');
+     helper.clearQueues();
+   });
+ 
+@@ -82,7 +84,7 @@ describe('external images join the screenshot queue', () => {
+     assert.deepEqual(helper.getScreenshotQueue(), []);
+     for (let i = 0; i < 6; i++) await helper.addExternalImage(JPEG, 'jpg');
+     assert.equal(helper.getExtraScreenshotQueue().length, 5, 'extra queue capped too');
+-    assert.equal(fs.existsSync(p), false);
++    assert.equal(vol.isVolatileImage(p), false);
+     helper.clearQueues();
+   });
+ 
+@@ -109,16 +111,16 @@ describe('external images join the screenshot queue', () => {
+   });
+ });
+ 
+-test('fault-injection: partial external-image write then reject -> partial removed', async () => {
++test('disk-trace: an external image is never written (a full disk cannot leak or lose it)', async () => {
+   const helper = new ScreenshotHelper('queue');
+   const shotDir = path.join(userDataDir, 'screenshots');
+-  const beforeCount = fs.existsSync(shotDir) ? fs.readdirSync(shotDir).length : 0;
++  const writes = [];
+   const real = fs.promises.writeFile;
+-  fs.promises.writeFile = async (p, data, ...rest) => { await real.call(fs.promises, p, Buffer.from(data).subarray(0, 8), ...rest); throw new Error('ENOSPC'); };
++  fs.promises.writeFile = async (p, ...rest) => { writes.push(String(p)); throw new Error('ENOSPC'); };
+   try {
+-    await assert.rejects(() => helper.addExternalImage(JPEG, 'jpg'), /ENOSPC/);
+-    assert.deepEqual(helper.getScreenshotQueue(), []);
+-    const afterCount = fs.existsSync(shotDir) ? fs.readdirSync(shotDir).length : 0;
+-    assert.equal(afterCount, beforeCount, 'no partial external image left behind');
++    const p = await helper.addExternalImage(JPEG, 'jpg'); // would have rejected with ENOSPC when it wrote a file
++    assert.deepEqual(writes, [], 'no write attempted');
++    assert.deepEqual(helper.getScreenshotQueue(), [p]);
++    assert.equal(fs.existsSync(shotDir), false, 'the screenshots directory is never even created');
+   } finally { fs.promises.writeFile = real; helper.clearQueues(); }
+ });
+diff --git a/electron/services/__tests__/VolatileImages.test.mjs b/electron/services/__tests__/VolatileImages.test.mjs
+new file mode 100644
+index 00000000..2b82dcc9
+--- /dev/null
++++ b/electron/services/__tests__/VolatileImages.test.mjs
+@@ -0,0 +1,147 @@
++// In-memory screen-frame store: copy-out semantics, zeroing, bounded memory, the fs facade,
++// and secureWipe* recognising stored frames. Pure node:fs/path; identical on macOS and Windows.
++
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import path from 'node:path';
++import os from 'node:os';
++import fs from 'node:fs';
++import { fileURLToPath, pathToFileURL } from 'node:url';
++
++const __dirname = path.dirname(fileURLToPath(import.meta.url));
++const dist = (...p) => pathToFileURL(path.resolve(__dirname, '../../../dist-electron/electron', ...p)).href;
++const vol = await import(dist('services/screen/volatileImages.js'));
++const imageFsMod = await import(dist('services/screen/imageFs.js'));
++const imageFs = imageFsMod.default?.default ?? imageFsMod.default; // CJS bundle: module.exports = { default }
++const wipe = await import(dist('services/secureWipe.js'));
++
++const p = (name) => path.join(os.tmpdir(), 'vol-test', name);
++const clean = () => vol.wipeAllVolatileImages();
++
++test('readers get a private copy; zeroing it does not damage the stored frame', async () => {
++  clean();
++  vol.putVolatileImage(p('a.png'), Buffer.from([1, 2, 3, 4]));
++  const first = await vol.readImageBytes(p('a.png'));
++  first.fill(0);
++  assert.deepEqual([...(await vol.readImageBytes(p('a.png')))], [1, 2, 3, 4]);
++  assert.deepEqual([...vol.readImageBytesSync(p('a.png'))], [1, 2, 3, 4]);
++  clean();
++});
++
++test('put copies by default; adopt takes ownership and wipe zeroes the adopted buffer in place', () => {
++  clean();
++  const src = Buffer.from([9, 9, 9]);
++  vol.putVolatileImage(p('copy.png'), src);
++  src.fill(0);
++  assert.deepEqual([...vol.readVolatileImage(p('copy.png'))], [9, 9, 9], 'default put keeps its own copy');
++
++  const owned = Buffer.from([7, 7, 7]);
++  vol.putVolatileImage(p('own.png'), owned, { adopt: true });
++  assert.equal(vol.wipeVolatileImage(p('own.png')), true);
++  assert.deepEqual([...owned], [0, 0, 0], 'the adopted buffer itself was zeroed');
++  assert.equal(vol.isVolatileImage(p('own.png')), false);
++  assert.equal(vol.wipeVolatileImage(p('own.png')), false, 'second wipe is a no-op');
++  clean();
++});
++
++test('replacing an entry zeroes the old bytes; stats track entries and bytes', () => {
++  clean();
++  const first = Buffer.alloc(10, 5);
++  vol.putVolatileImage(p('r.png'), first, { adopt: true });
++  vol.putVolatileImage(p('r.png'), Buffer.alloc(4, 6));
++  assert.deepEqual([...first], new Array(10).fill(0));
++  assert.deepEqual(vol.volatileImageStats(), { entries: 1, bytes: 4 });
++  clean();
++  assert.deepEqual(vol.volatileImageStats(), { entries: 0, bytes: 0 });
++});
++
++test('bounded: more than VOLATILE_MAX_ENTRIES evicts (and zeroes) the OLDEST first', () => {
++  clean();
++  const oldest = Buffer.alloc(8, 1);
++  vol.putVolatileImage(p('0.png'), oldest, { adopt: true });
++  for (let i = 1; i <= vol.VOLATILE_MAX_ENTRIES; i++) vol.putVolatileImage(p(`${i}.png`), Buffer.alloc(8, 2));
++  assert.equal(vol.volatileImageStats().entries, vol.VOLATILE_MAX_ENTRIES);
++  assert.equal(vol.isVolatileImage(p('0.png')), false, 'oldest evicted');
++  assert.deepEqual([...oldest], new Array(8).fill(0), 'and zeroed');
++  assert.ok(vol.isVolatileImage(p(`${vol.VOLATILE_MAX_ENTRIES}.png`)), 'newest kept');
++  clean();
++});
++
++test('bounded: a frame larger than the byte budget evicts older ones but is itself kept', () => {
++  clean();
++  vol.putVolatileImage(p('small.png'), Buffer.alloc(16, 1));
++  vol.putVolatileImage(p('huge.png'), Buffer.alloc(vol.VOLATILE_MAX_BYTES + 1, 2), { adopt: true });
++  assert.equal(vol.isVolatileImage(p('small.png')), false);
++  assert.ok(vol.isVolatileImage(p('huge.png')), 'the frame being added is never the one dropped');
++  clean();
++});
++
++test('stat / exists / header helpers answer for stored frames and fall through for real files', async () => {
++  clean();
++  vol.putVolatileImage(p('s.png'), Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.alloc(100, 1)]));
++  assert.equal(vol.imageExists(p('s.png')), true);
++  assert.equal((await vol.statImage(p('s.png'))).size, 104);
++  assert.equal(vol.statImageSync(p('s.png')).isFile(), true);
++  assert.deepEqual([...vol.readImageHeaderSync(p('s.png'), 4)], [0x89, 0x50, 0x4e, 0x47]);
++  assert.deepEqual([...(await vol.readImageHeader(p('s.png'), 4))], [0x89, 0x50, 0x4e, 0x47]);
++
++  const real = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vol-real-')), 'f.bin');
++  fs.writeFileSync(real, Buffer.from([1, 2, 3, 4, 5]));
++  try {
++    assert.equal(vol.imageExists(real), true);
++    assert.equal((await vol.statImage(real)).size, 5);
++    assert.deepEqual([...(await vol.readImageBytes(real))], [1, 2, 3, 4, 5]);
++    assert.deepEqual([...(await vol.readImageHeader(real, 3))], [1, 2, 3]);
++    assert.equal(vol.imageExists(p('missing.png')), false);
++    await assert.rejects(() => vol.statImage(p('missing.png')), /ENOENT/);
++  } finally { fs.rmSync(path.dirname(real), { recursive: true, force: true }); clean(); }
++});
++
++test('imageFs facade: stored frames answer existsSync/statSync/readFile(+encoding); everything else is the real fs', async () => {
++  clean();
++  vol.putVolatileImage(p('f.png'), Buffer.from('hello'));
++  assert.equal(imageFs.existsSync(p('f.png')), true);
++  assert.equal(imageFs.statSync(p('f.png')).isFile(), true);
++  assert.equal(imageFs.statSync(p('f.png')).size, 5);
++  assert.equal((await imageFs.promises.readFile(p('f.png'))).toString(), 'hello');
++  assert.equal(await imageFs.promises.readFile(p('f.png'), 'base64'), Buffer.from('hello').toString('base64'));
++  assert.equal(await imageFs.promises.readFile(p('f.png'), { encoding: 'utf8' }), 'hello');
++  assert.equal(imageFs.readFileSync(p('f.png'), 'utf8'), 'hello');
++  assert.equal((await imageFs.promises.stat(p('f.png'))).size, 5);
++  // not stored -> real behaviour, including its errors
++  assert.equal(imageFs.existsSync(p('nope.png')), false);
++  assert.throws(() => imageFs.statSync(p('nope.png')), /ENOENT/);
++  await assert.rejects(() => imageFs.promises.readFile(p('nope.png')), /ENOENT/);
++  assert.equal(imageFs.existsSync(os.tmpdir()), true);
++  assert.equal(typeof imageFs.mkdtempSync, 'function', 'other fs members pass through');
++  clean();
++});
++
++test('secureWipeFile / secureWipeFileSync zero and drop a stored frame; real files still get zero+unlink', async () => {
++  clean();
++  const a = Buffer.alloc(6, 3);
++  vol.putVolatileImage(p('w1.png'), a, { adopt: true });
++  assert.equal(await wipe.secureWipeFile(p('w1.png')), true);
++  assert.deepEqual([...a], new Array(6).fill(0));
++  assert.equal(vol.isVolatileImage(p('w1.png')), false);
++
++  vol.putVolatileImage(p('w2.png'), Buffer.alloc(6, 3));
++  assert.equal(wipe.secureWipeFileSync(p('w2.png')), true);
++  assert.equal(vol.isVolatileImage(p('w2.png')), false);
++
++  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vol-wipe-'));
++  const f = path.join(dir, 'x.png');
++  fs.writeFileSync(f, Buffer.alloc(32, 8));
++  assert.equal(await wipe.secureWipeFile(f), true);
++  assert.equal(fs.existsSync(f), false);
++  fs.rmSync(dir, { recursive: true, force: true });
++});
++
++test('state is shared through globalThis so every bundled copy of the module sees one store', () => {
++  clean();
++  vol.putVolatileImage(p('g.png'), Buffer.from('x'));
++  const state = globalThis[Symbol.for('natively.volatileImages.v1')];
++  assert.ok(state && state.store instanceof Map);
++  assert.equal(state.store.size, 1);
++  clean();
++});
+diff --git a/electron/services/meeting/usagePreviews.ts b/electron/services/meeting/usagePreviews.ts
+index 4cb95ca1..059d5375 100644
+--- a/electron/services/meeting/usagePreviews.ts
++++ b/electron/services/meeting/usagePreviews.ts
+@@ -1,4 +1,4 @@
+-import fs from 'node:fs';
++import { readImageBytes } from '../screen/volatileImages';
+ 
+ /*
+  * Previews of the screenshots an answer used, for the Meeting Notes Usage tab.
+@@ -34,7 +34,7 @@ export async function makeUsagePreviews(imagePaths: readonly string[] | null | u
+         try {
+             // Read the whole file first so its handle closes at once: on Windows an
+             // open handle would make ScreenshotHelper's queue cleanup fail to unlink it.
+-            input = await fs.promises.readFile(imagePath);
++            input = await readImageBytes(imagePath);
+             const jpeg = await sharp(input)
+                 .rotate()
+                 .resize({ width: USAGE_PREVIEW_MAX_EDGE, height: USAGE_PREVIEW_MAX_EDGE, fit: 'inside', withoutEnlargement: true })
+diff --git a/electron/services/screen/BrowserPageCrop.ts b/electron/services/screen/BrowserPageCrop.ts
+index 3f469d2d..2b1040c4 100644
+--- a/electron/services/screen/BrowserPageCrop.ts
++++ b/electron/services/screen/BrowserPageCrop.ts
+@@ -37,9 +37,10 @@
+ // commands are thin and only glue.
+ 
+ import { execFile } from 'node:child_process';
+-import { promises as fsp } from 'node:fs';
+ import path from 'node:path';
+ import sharp from 'sharp';
++import { putVolatileImage, readImageBytes } from './volatileImages';
++import { zeroBuffer } from '../secureWipe';
+ 
+ /**
+  * Run a program with argv arguments — no shell. Scripts passed as a single
+@@ -379,21 +380,31 @@ export async function cropToBrowserPageArea(
+   }
+   if (!bestDisplay || !bestWindow) return null;
+ 
+-  const image = sharp(imagePath);
+-  const metadata = await image.metadata();
+-  if (!metadata.width || !metadata.height) return null;
++  // The crop is a screenshot of the user's page: bytes in, bytes out, held in the
++  // in-memory store under `outPath` (never written). The caller wipes it like any frame.
++  const source = await readImageBytes(imagePath);
++  try {
++    const metadata = await sharp(source).metadata();
++    if (!metadata.width || !metadata.height) return null;
+ 
+-  const crop = computePageCrop(bestWindow, bestDisplay, metadata.width, metadata.height, browserChromeTopPx(platform), platform);
+-  if (!crop) return null;
++    const crop = computePageCrop(bestWindow, bestDisplay, metadata.width, metadata.height, browserChromeTopPx(platform), platform);
++    if (!crop) return null;
+ 
+-  await sharp(imagePath)
+-    .extract({ left: crop.left, top: crop.top, width: crop.width, height: crop.height })
+-    .png()
+-    .toFile(outPath);
+-  // Prove the file exists and is non-trivial before promising it to a retry.
+-  const stat = await fsp.stat(outPath);
+-  if (stat.size < 1024) throw new Error(`Suspiciously small crop: ${outPath} (${stat.size} bytes)`);
+-  return crop;
++    const cropped = await sharp(source)
++      .extract({ left: crop.left, top: crop.top, width: crop.width, height: crop.height })
++      .png()
++      .toBuffer();
++    // Prove the crop is non-trivial before promising it to a retry.
++    if (cropped.length < 1024) {
++      const size = cropped.length;
++      zeroBuffer(cropped);
++      throw new Error(`Suspiciously small crop: ${outPath} (${size} bytes)`);
++    }
++    putVolatileImage(outPath, cropped, { adopt: true });
++    return crop;
++  } finally {
++    zeroBuffer(source);
++  }
+ }
+ 
+ /** `<dir>/<name>-page<ext>` sibling path for a cropped retry image. */
+diff --git a/electron/services/screen/ImageHashService.ts b/electron/services/screen/ImageHashService.ts
+index 9930d704..4c272de3 100644
+--- a/electron/services/screen/ImageHashService.ts
++++ b/electron/services/screen/ImageHashService.ts
+@@ -3,6 +3,7 @@ import path from 'path';
+ import crypto from 'crypto';
+ import sharp from 'sharp';
+ import { zeroBuffer } from '../secureWipe';
++import { readImageBytes, isVolatileImage, readImageHeaderSync, statImageSync } from './volatileImages';
+ 
+ /**
+  * Computes perceptual hash of an image for change detection.
+@@ -19,7 +20,7 @@ export class ImageHashService {
+         let data: Uint8Array | undefined;
+         let pixels: Uint8Array | undefined;
+         try {
+-            buffer = await fs.promises.readFile(imagePath);
++            buffer = await readImageBytes(imagePath);
+ 
+             // Resize to 16x16 grayscale for perceptual hash
+             const out = await sharp(buffer)
+@@ -63,6 +64,18 @@ export class ImageHashService {
+      * Fast but not perceptually meaningful - used for quick dedupe checks.
+      */
+     async quickHash(imagePath: string): Promise<string> {
++        if (isVolatileImage(imagePath)) {
++            // In-memory frame: same digest (first 8 KiB + size) without any file.
++            const head = Buffer.alloc(8192);
++            const got = readImageHeaderSync(imagePath, 8192);
++            try {
++                got.copy(head);
++                return crypto.createHash('md5').update(head).update(statImageSync(imagePath).size.toString()).digest('hex');
++            } finally {
++                head.fill(0);
++                got.fill(0);
++            }
++        }
+         try {
+             const fileHandle = await fs.promises.open(imagePath, 'r');
+             const firstChunk = Buffer.alloc(8192);
+diff --git a/electron/services/screen/ImageOptimizer.ts b/electron/services/screen/ImageOptimizer.ts
+index 8609da45..ad6b9938 100644
+--- a/electron/services/screen/ImageOptimizer.ts
++++ b/electron/services/screen/ImageOptimizer.ts
+@@ -7,7 +7,8 @@
+ //   - re-encode PNG → JPEG (or WebP) with quality 78–88 to shrink base64 payloads
+ //   - strip EXIF/metadata
+ //   - enforce a hard max byte cap so we never blow past provider body limits
+-//   - write the optimized copy to an app-owned temp dir, return path + stats
++//   - hold the optimized copy in memory only (volatileImages.ts) under a virtual
++//     path in an app-owned temp-dir namespace; nothing is written to disk
+ //   - keep a small in-memory cache keyed by `${imageHash}|${profile}` so the same
+ //     screenshot is not re-encoded twice in the same session
+ //
+@@ -20,12 +21,12 @@
+ //     invoke `cleanup()` after the request completes, or rely on `cleanupAll()`
+ //     at meeting end.
+ 
+-import fs from 'node:fs/promises';
+ import path from 'node:path';
+ import os from 'node:os';
+ import { v4 as uuidv4 } from 'uuid';
+ import sharp from 'sharp';
+ import { zeroBuffer } from '../secureWipe';
++import { putVolatileImage, readImageBytes, statImage, imageExists } from './volatileImages';
+ 
+ export type OptimizationProfile = 'fast' | 'balanced' | 'technical' | 'best';
+ export type ProviderHint =
+@@ -127,13 +128,8 @@ export class ImageOptimizer {
+     this.tempDir = tempDirOverride || path.join(os.tmpdir(), 'app-vision-optimized');
+   }
+ 
+-  async ensureTempDir(): Promise<void> {
+-    try {
+-      await fs.mkdir(this.tempDir, { recursive: true });
+-    } catch (err: any) {
+-      if (err?.code !== 'EEXIST') throw err;
+-    }
+-  }
++  /** Kept for callers: there is no directory to create — outputs live in memory (volatileImages.ts). */
++  async ensureTempDir(): Promise<void> {}
+ 
+   /**
+    * Optimize an image for a specific vision provider. Returns an OptimizedImage
+@@ -187,19 +183,27 @@ export class ImageOptimizer {
+       this.outputsByPath.delete(priorKey);
+     }
+ 
+-    await this.ensureTempDir();
+-
+     let originalStats: { size: number };
+     try {
+-      originalStats = await fs.stat(sourcePath);
++      originalStats = await statImage(sourcePath);
+     } catch (err: any) {
+       throw new Error(`ImageOptimizer: cannot stat source image: ${err?.message || err}`);
+     }
+ 
+-    const pipeline = sharp(sourcePath, { failOn: 'none' });
++    // Decode from bytes, not by path: the frame may exist only in memory, and a
++    // path-opened file stays locked on Windows until libvips lets go.
++    const sourceBytes = await readImageBytes(sourcePath);
++    let originalWidth = 0;
++    let originalHeight = 0;
++    let mimeType: OptimizedImage['mimeType'] = 'image/jpeg';
++    let buffer: Buffer;
++    let outputWidth = 0;
++    let outputHeight = 0;
++    try {
++    const pipeline = sharp(sourceBytes, { failOn: 'none' });
+     const metadata = await pipeline.metadata();
+-    const originalWidth = metadata.width ?? 0;
+-    const originalHeight = metadata.height ?? 0;
++    originalWidth = metadata.width ?? 0;
++    originalHeight = metadata.height ?? 0;
+ 
+     // Resize only if needed (Sharp's `withoutEnlargement` keeps small images intact).
+     const resized = pipeline.resize({
+@@ -212,14 +216,10 @@ export class ImageOptimizer {
+     // Encode with selected format. We always strip metadata via `withMetadata({})`
+     // not being called (Sharp drops metadata by default unless asked to keep it).
+     let encoded;
+-    let mimeType: OptimizedImage['mimeType'];
+     let effectiveQuality = quality;
+ 
+     // We may need to dial quality down to honor maxBytes. Allow up to 3 attempts.
+     let attempt = 0;
+-    let buffer: Buffer;
+-    let outputWidth = 0;
+-    let outputHeight = 0;
+ 
+     while (true) {
+       switch (format) {
+@@ -252,22 +252,16 @@ export class ImageOptimizer {
+       effectiveQuality = Math.max(60, effectiveQuality - 10);
+       attempt++;
+     }
++    } finally {
++      zeroBuffer(sourceBytes); // decoded; the source frame's private copy is no longer needed
++    }
+ 
+     // Determine output extension from chosen format.
+     const ext = format === 'jpeg' ? 'jpg' : format;
++    // A virtual path: the store owns `buffer` from here and zeroes it on cleanup().
+     const outPath = path.join(this.tempDir, `${uuidv4()}.${ext}`);
+     const outputByteSize = buffer.byteLength;
+-    try {
+-      await fs.writeFile(outPath, buffer);
+-    } catch (writeError) {
+-      // A rejected write can leave a partial temp image in os.tmpdir; it isn't
+-      // in ownedFiles yet, so cleanupAll() wouldn't wipe it -> residual screen
+-      // data. Remove it. (Still not no-disk; reduces residual.)
+-      await (await import('../secureWipe')).secureWipeFile(outPath); // never throws
+-      throw writeError;
+-    } finally {
+-      zeroBuffer(buffer); // generated pixels are no longer needed in memory
+-    }
++    putVolatileImage(outPath, buffer, { adopt: true });
+ 
+     const result: OptimizedImage = {
+       path: outPath,
+@@ -303,7 +297,7 @@ export class ImageOptimizer {
+    */
+   async getBuffer(optimized: OptimizedImage): Promise<Buffer> {
+     if (optimized.buffer) return Buffer.from(optimized.buffer);
+-    return await fs.readFile(optimized.path);
++    return await readImageBytes(optimized.path);
+   }
+ 
+   /**
+@@ -361,12 +355,7 @@ export class ImageOptimizer {
+   }
+ 
+   private async fileExists(p: string): Promise<boolean> {
+-    try {
+-      await fs.stat(p);
+-      return true;
+-    } catch {
+-      return false;
+-    }
++    return imageExists(p);
+   }
+ 
+   /**
+diff --git a/electron/services/screen/OcrProvider.ts b/electron/services/screen/OcrProvider.ts
+index 13ae9943..193886da 100644
+--- a/electron/services/screen/OcrProvider.ts
++++ b/electron/services/screen/OcrProvider.ts
+@@ -16,12 +16,10 @@
+ // Supports: macOS Apple Vision, Windows OCR, RapidOCR, Tesseract.js
+ 
+ import { createRequire } from 'node:module';
+-import fs from 'node:fs';
+-import os from 'node:os';
+ import path from 'node:path';
+ import sharp from 'sharp';
+-import { v4 as uuidv4 } from 'uuid';
+-import { secureWipeFile } from '../secureWipe';
++import { zeroBuffer } from '../secureWipe';
++import { readImageBytes } from './volatileImages';
+ 
+ export interface OcrLine {
+   text: string;
+@@ -113,33 +111,27 @@ function getTesseractAssetPaths(): { workerPath: string; corePath: string } {
+   return { workerPath, corePath };
+ }
+ 
+-async function prepareImageForOcr(imagePath: string, maxDimension = 1600): Promise<{ path: string; cleanup?: () => Promise<void> }> {
+-  const metadata = await sharp(imagePath).metadata();
++/**
++ * The image Tesseract reads, as bytes: the caller's own (downscaled copy when
++ * large). Nothing is written to disk — not a temp PNG, not a partial one — and
++ * `cleanup()` zeroes every buffer this made.
++ */
++async function prepareImageForOcr(source: Buffer, maxDimension = 1600): Promise<{ image: Buffer; cleanup: () => void }> {
++  const metadata = await sharp(source).metadata();
+   const width = metadata.width || 0;
+   const height = metadata.height || 0;
+ 
+   if (width <= maxDimension && height <= maxDimension) {
+-    return { path: imagePath };
++    return { image: source, cleanup: () => {} }; // caller owns `source`
+   }
+ 
+-  const tempPath = path.join(os.tmpdir(), `app-ocr-${uuidv4()}.png`);
+-  try {
+-    await sharp(imagePath)
+-      .resize({ width: maxDimension, height: maxDimension, fit: 'inside', withoutEnlargement: true })
+-      .grayscale()
+-      .normalize()
+-      .png({ compressionLevel: 6 })
+-      .toFile(tempPath);
+-  } catch (error) {
+-    await secureWipeFile(tempPath); // remove partial; never throws
+-    throw error;
+-  }
+-
+-  return {
+-    path: tempPath,
+-    // secure-wipe (zero + unlink) the downscaled temp; never throws
+-    cleanup: async () => { await secureWipeFile(tempPath); },
+-  };
++  const resized = await sharp(source)
++    .resize({ width: maxDimension, height: maxDimension, fit: 'inside', withoutEnlargement: true })
++    .grayscale()
++    .normalize()
++    .png({ compressionLevel: 6 })
++    .toBuffer();
++  return { image: resized, cleanup: () => zeroBuffer(resized) };
+ }
+ 
+ // Tesseract OCR adapter — primary fallback
+@@ -153,15 +145,24 @@ export class TesseractOcrAdapter implements OcrProviderAdapter {
+   }
+ 
+   async recognize(imagePath: string, options?: OcrOptions): Promise<OcrResult> {
++    const bytes = await readImageBytes(imagePath);
++    try {
++      return await this.recognizeBuffer(bytes, options);
++    } finally {
++      zeroBuffer(bytes);
++    }
++  }
++
++  async recognizeBuffer(buffer: Buffer, options?: OcrOptions): Promise<OcrResult> {
+     const startTime = Date.now();
+-    const prepared = await prepareImageForOcr(imagePath, options?.maxDimension);
++    const prepared = await prepareImageForOcr(buffer, options?.maxDimension);
+ 
+     try {
+       const Tesseract = await import('tesseract.js');
+       const assetPaths = getTesseractAssetPaths();
+ 
+       const result = await Tesseract.recognize(
+-        prepared.path,
++        prepared.image,
+         options?.languages?.[0] || 'eng',
+         {
+           ...assetPaths,
+@@ -190,17 +191,7 @@ export class TesseractOcrAdapter implements OcrProviderAdapter {
+       console.error('[TesseractOCR] recognition failed:', error?.message || error);
+       throw new Error(`Tesseract OCR failed: ${error?.message || 'unknown error'}`);
+     } finally {
+-      await prepared.cleanup?.();
+-    }
+-  }
+-
+-  async recognizeBuffer(buffer: Buffer, options?: OcrOptions): Promise<OcrResult> {
+-    const tempPath = path.join(os.tmpdir(), `ocr-${uuidv4()}.png`);
+-    try {
+-      await fs.promises.writeFile(tempPath, buffer);
+-      return await this.recognize(tempPath, options);
+-    } finally {
+-      await secureWipeFile(tempPath); // partial write or post-recognize; never throws
++      prepared.cleanup();
+     }
+   }
+ }
+diff --git a/electron/services/screen/PerceptualHash.ts b/electron/services/screen/PerceptualHash.ts
+index a64c5089..f43ebd81 100644
+--- a/electron/services/screen/PerceptualHash.ts
++++ b/electron/services/screen/PerceptualHash.ts
+@@ -26,6 +26,8 @@
+ // Inputs are Buffers held in memory; nothing is persisted.
+ 
+ import sharp from 'sharp';
++import { readImageBytes } from './volatileImages';
++import { zeroBuffer } from '../secureWipe';
+ 
+ /** Width/height of the grayscale thumbnail dHash is computed over (w=9,h=8 -> 8x8=64 bits). */
+ export const DHASH_WIDTH = 9;
+@@ -83,16 +85,14 @@ export async function dHash(image: Buffer): Promise<DHash> {
+   return dHashFromGrayscale9x8(data);
+ }
+ 
+-/** dHash of an image file. Reads bytes into memory; does not write anything. */
++/** dHash of an image file or in-memory frame. Reads bytes into memory; does not write anything. */
+ export async function dHashFromFile(imagePath: string): Promise<DHash> {
+-  // sharp can read the path directly; avoids holding a second copy in JS.
+-  const { data } = await sharp(imagePath, { failOn: 'none' })
+-    .resize(DHASH_WIDTH, DHASH_HEIGHT, { fit: 'fill' })
+-    .grayscale()
+-    .removeAlpha()
+-    .raw()
+-    .toBuffer({ resolveWithObject: true });
+-  return dHashFromGrayscale9x8(data);
++  const bytes = await readImageBytes(imagePath);
++  try {
++    return await dHash(bytes);
++  } finally {
++    zeroBuffer(bytes);
++  }
+ }
+ 
+ /** Popcount of a 64-bit BigInt. */
+@@ -211,13 +211,18 @@ export async function dedupeUnchangedFrames(
+ 
+ /** dHash + mean luminance (0..255) in one sharp pass. */
+ async function frameSignature(imagePath: string): Promise<{ hash: DHash; mean: number }> {
+-  const img = sharp(imagePath, { failOn: 'none' });
+-  const [{ data }, stats] = await Promise.all([
+-    img.clone().resize(DHASH_WIDTH, DHASH_HEIGHT, { fit: 'fill' }).grayscale().removeAlpha().raw().toBuffer({ resolveWithObject: true }),
+-    img.clone().grayscale().stats(),
+-  ]);
+-  const mean = stats.channels.length ? stats.channels.reduce((a, c) => a + c.mean, 0) / stats.channels.length : 0;
+-  return { hash: dHashFromGrayscale9x8(data), mean };
++  const bytes = await readImageBytes(imagePath);
++  try {
++    const img = sharp(bytes, { failOn: 'none' });
++    const [{ data }, stats] = await Promise.all([
++      img.clone().resize(DHASH_WIDTH, DHASH_HEIGHT, { fit: 'fill' }).grayscale().removeAlpha().raw().toBuffer({ resolveWithObject: true }),
++      img.clone().grayscale().stats(),
++    ]);
++    const mean = stats.channels.length ? stats.channels.reduce((a, c) => a + c.mean, 0) / stats.channels.length : 0;
++    return { hash: dHashFromGrayscale9x8(data), mean };
++  } finally {
++    zeroBuffer(bytes);
++  }
+ }
+ 
+ /**
+diff --git a/electron/services/screen/ScreenshotDescriptionStore.ts b/electron/services/screen/ScreenshotDescriptionStore.ts
+index 0acd7581..a2c746e3 100644
+--- a/electron/services/screen/ScreenshotDescriptionStore.ts
++++ b/electron/services/screen/ScreenshotDescriptionStore.ts
+@@ -1,5 +1,6 @@
+ import crypto from 'node:crypto';
+-import fs from 'node:fs';
++import { readImageBytes, readImageBytesSync } from './volatileImages';
++import { zeroBuffer } from '../secureWipe';
+ 
+ /**
+  * Cache of screenshot transcriptions, keyed by the exact bytes of the image.
+@@ -55,7 +56,12 @@ function db(): SqliteDb | null {
+  *  expected case once ScreenshotHelper has unlinked it past its 5-deep queue. */
+ export function hashImageFile(imagePath: string): string | null {
+   try {
+-    return crypto.createHash('sha256').update(fs.readFileSync(imagePath)).digest('hex');
++    const bytes = readImageBytesSync(imagePath);
++    try {
++      return crypto.createHash('sha256').update(bytes).digest('hex');
++    } finally {
++      zeroBuffer(bytes);
++    }
+   } catch {
+     return null;
+   }
+@@ -93,7 +99,12 @@ export function hashImageSet(imagePaths: readonly string[]): string | null {
+  */
+ export async function hashImageFileAsync(imagePath: string): Promise<string | null> {
+   try {
+-    return crypto.createHash('sha256').update(await fs.promises.readFile(imagePath)).digest('hex');
++    const bytes = await readImageBytes(imagePath);
++    try {
++      return crypto.createHash('sha256').update(bytes).digest('hex');
++    } finally {
++      zeroBuffer(bytes);
++    }
+   } catch {
+     return null;
+   }
+diff --git a/electron/services/screen/VisionProviderFallbackChain.ts b/electron/services/screen/VisionProviderFallbackChain.ts
+index 0a150914..e11f34ec 100644
+--- a/electron/services/screen/VisionProviderFallbackChain.ts
++++ b/electron/services/screen/VisionProviderFallbackChain.ts
+@@ -27,7 +27,7 @@
+ //   - Errors are classified into safe buckets (timeout, rate_limited, no_vision,
+ //     provider_error, network, auth_error).
+ 
+-import fs from 'node:fs/promises';
++import { statImage } from './volatileImages';
+ import { ImageOptimizer, OptimizedImage, ProviderHint, getImageOptimizer } from './ImageOptimizer';
+ 
+ // ─── Public types ─────────────────────────────────────────────────────────
+@@ -231,7 +231,7 @@ export async function runVisionFallback(params: RunFallbackParams): Promise<Visi
+ 
+   // Validate source exists once so we don't keep re-statting per provider.
+   try {
+-    await fs.stat(params.imagePath);
++    await statImage(params.imagePath);
+   } catch (err: any) {
+     return {
+       ok: false,
+diff --git a/electron/services/screen/imageFs.ts b/electron/services/screen/imageFs.ts
+new file mode 100644
+index 00000000..15fe12ad
+--- /dev/null
++++ b/electron/services/screen/imageFs.ts
+@@ -0,0 +1,54 @@
++// electron/services/screen/imageFs.ts
++//
++// `fs`, except that the handful of calls the vision adapters use to read a
++// screenshot consult the in-memory store first (see volatileImages.ts). Every
++// other `fs` member, and every path that is not a stored frame, goes straight
++// to the real module, so swapping `import fs from 'fs'` for this in a file
++// changes nothing but where captured frames are read from.
++//
++// A Proxy (not a copy of the module) so that a test which replaces a method on
++// the real `fs` after this loads is still honoured.
++
++import realFs from 'node:fs';
++import { readVolatileImage, isVolatileImage, statImageSync } from './volatileImages';
++
++const isPath = (p: unknown): p is string => typeof p === 'string';
++
++const promisesOverrides = {
++  async readFile(p: unknown, opts?: unknown): Promise<unknown> {
++    const mem = isPath(p) ? readVolatileImage(p) : null;
++    if (!mem) return (realFs.promises.readFile as (...a: unknown[]) => Promise<unknown>)(p, opts);
++    const enc = typeof opts === 'string' ? opts : (opts as { encoding?: string } | undefined)?.encoding;
++    if (!enc) return mem;
++    try { return mem.toString(enc as BufferEncoding); } finally { mem.fill(0); }
++  },
++  async stat(p: unknown, ...rest: unknown[]): Promise<unknown> {
++    if (isPath(p) && isVolatileImage(p)) return statImageSync(p);
++    return (realFs.promises.stat as (...a: unknown[]) => Promise<unknown>)(p, ...rest);
++  },
++};
++
++const promisesFacade = new Proxy(realFs.promises, {
++  get: (target, prop, receiver) =>
++    prop in promisesOverrides ? (promisesOverrides as Record<string | symbol, unknown>)[prop] : Reflect.get(target, prop, receiver),
++});
++
++const overrides: Record<string | symbol, unknown> = {
++  promises: promisesFacade,
++  existsSync: (p: unknown) => (isPath(p) && isVolatileImage(p)) || (realFs.existsSync as (p: unknown) => boolean)(p),
++  statSync: (p: unknown, ...rest: unknown[]) =>
++    isPath(p) && isVolatileImage(p) ? statImageSync(p) : (realFs.statSync as (...a: unknown[]) => unknown)(p, ...rest),
++  readFileSync: (p: unknown, opts?: unknown) => {
++    const mem = isPath(p) ? readVolatileImage(p) : null;
++    if (!mem) return (realFs.readFileSync as (...a: unknown[]) => unknown)(p, opts);
++    const enc = typeof opts === 'string' ? opts : (opts as { encoding?: string } | undefined)?.encoding;
++    if (!enc) return mem;
++    try { return mem.toString(enc as BufferEncoding); } finally { mem.fill(0); }
++  },
++};
++
++const imageFs = new Proxy(realFs, {
++  get: (target, prop, receiver) => (prop in overrides ? overrides[prop] : Reflect.get(target, prop, receiver)),
++}) as typeof realFs;
++
++export default imageFs;
+diff --git a/electron/services/screen/legacyScreenArtifacts.ts b/electron/services/screen/legacyScreenArtifacts.ts
+new file mode 100644
+index 00000000..a47c9b29
+--- /dev/null
++++ b/electron/services/screen/legacyScreenArtifacts.ts
+@@ -0,0 +1,58 @@
++// electron/services/screen/legacyScreenArtifacts.ts
++//
++// Older builds wrote screenshots to disk: <userData>/screenshots, <userData>/extra_screenshots,
++// <tmp>/app-vision-optimized/*, <tmp>/app-ocr-*.png and <tmp>/ocr-*.png. Frames are in-memory
++// only now (volatileImages.ts), so anything still there is residue from an older version or a
++// crash. Called once at start-up: zero every file we own by name, then remove the directories.
++//
++// Only paths this app created are touched: two fixed directory names under userData, one fixed
++// directory name under the temp dir, and temp files matching our exact prefixes.
++
++import fs from 'node:fs';
++import path from 'node:path';
++import { secureWipeFile } from '../secureWipe';
++
++const USER_DATA_DIRS = ['screenshots', 'extra_screenshots'] as const;
++const TMP_DIR = 'app-vision-optimized';
++const TMP_FILE_RES: RegExp[] = [
++  /^app-ocr-[0-9a-f-]{36}\.png$/i,
++  /^ocr-[0-9a-f-]{36}\.png$/i,
++  /^app-vision-test-[0-9a-f-]{36}\.png$/i,
++];
++
++async function wipeDir(dir: string): Promise<number> {
++  let entries: fs.Dirent[];
++  try {
++    entries = await fs.promises.readdir(dir, { withFileTypes: true });
++  } catch {
++    return 0; // not there: nothing to clean
++  }
++  let n = 0;
++  for (const e of entries) {
++    const p = path.join(dir, e.name);
++    if (e.isFile() || e.isSymbolicLink()) {
++      // A symlink is unlinked, never followed: secureWipeFile only zeroes regular files.
++      if (await secureWipeFile(p)) n++;
++    } else if (e.isDirectory()) {
++      n += await wipeDir(p);
++      await fs.promises.rmdir(p).catch(() => { /* not empty / in use */ });
++    }
++  }
++  await fs.promises.rmdir(dir).catch(() => { /* not empty / in use */ });
++  return n;
++}
++
++/** Returns how many residual files were wiped. Never throws. */
++export async function purgeLegacyScreenArtifacts(userDataDir: string, tmpDir: string): Promise<number> {
++  let n = 0;
++  try {
++    for (const name of USER_DATA_DIRS) n += await wipeDir(path.join(userDataDir, name));
++    n += await wipeDir(path.join(tmpDir, TMP_DIR));
++    let names: string[] = [];
++    try { names = await fs.promises.readdir(tmpDir); } catch { /* tmp unreadable */ }
++    for (const name of names) {
++      if (TMP_FILE_RES.some((re) => re.test(name)) && (await secureWipeFile(path.join(tmpDir, name)))) n++;
++    }
++  } catch { /* best effort */ }
++  return n;
++}
+diff --git a/electron/services/screen/preparedJpeg.ts b/electron/services/screen/preparedJpeg.ts
+index 061238c7..3819fed1 100644
+--- a/electron/services/screen/preparedJpeg.ts
++++ b/electron/services/screen/preparedJpeg.ts
+@@ -9,10 +9,10 @@
+ //
+ // Shared by macOS and Windows: sharp runs off the main thread on both.
+ 
+-import fs from 'node:fs';
+ import path from 'node:path';
+ import sharp from 'sharp';
+ import { visionImageEdge } from '../../utils/phoneImage';
++import { readImageBytes, statImageSync } from './volatileImages';
+ 
+ export interface JpegSpec {
+   /** Longest edge in px; smaller images are never enlarged. */
+@@ -35,7 +35,7 @@ const entries = new Map<string, Promise<Buffer>>();
+ // deleted, so the screenshot queue's unlinks would fail (quietly) and old
+ // screenshots stay on disk. The prewarm opens every capture, twice.
+ const encodeWithSharp: JpegEncoder = async (filePath, { edge, quality }) => {
+-  const source = await fs.promises.readFile(filePath);
++  const source = await readImageBytes(filePath);
+   try {
+     return await sharp(source)
+       .resize({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true })
+@@ -49,7 +49,7 @@ const encodeWithSharp: JpegEncoder = async (filePath, { edge, quality }) => {
+ /** Size + mtime ride in the key, so a file rewritten under the same name is never served stale. */
+ function keyFor(filePath: string, spec: JpegSpec): string | null {
+   try {
+-    const st = fs.statSync(filePath);
++    const st = statImageSync(filePath);
+     return `${path.resolve(filePath)}|${st.size}|${st.mtimeMs}|${spec.edge}|${spec.quality}`;
+   } catch {
+     return null;
+diff --git a/electron/services/screen/volatileImages.ts b/electron/services/screen/volatileImages.ts
+new file mode 100644
+index 00000000..92ae5199
+--- /dev/null
++++ b/electron/services/screen/volatileImages.ts
+@@ -0,0 +1,156 @@
++// electron/services/screen/volatileImages.ts
++//
++// Captured frames live ONLY in process memory.
++//
++// The screenshot pipeline is path-based (queue entries, IPC payloads, provider
++// adapters and tests all pass a string around). Rather than rewrite every
++// consumer, a "path" handed out by this store is a plain string that LOOKS like
++// <userData>/screenshots/<uuid>.png but names no file: the bytes are held here,
++// every reader goes through readImageBytes()/statImage()/imageExists(), and
++// secureWipe*() zeroes and drops the entry. Paths that are not in the store
++// (a file the user dropped in, a test fixture) fall through to the real
++// filesystem, read-only, so nothing outside the capture path changes.
++//
++// Both desktop platforms share this: no OS API, no native code, no temp file.
++// Residual risk this cannot remove: the OS may page process memory to swap /
++// pagefile / hibernation. Mitigation is OS disk encryption (FileVault, BitLocker).
++
++import fs from 'node:fs';
++import path from 'node:path';
++
++/** Hard ceilings so a leak elsewhere cannot grow the heap without bound. */
++export const VOLATILE_MAX_ENTRIES = 64;
++export const VOLATILE_MAX_BYTES = 384 * 1024 * 1024;
++
++interface Entry { data: Buffer; mtimeMs: number }
++
++// scripts/build-electron.js bundles every entry point on its own, so this module can be
++// inlined into several output files (main.js, a worker, a test importing one file). The
++// state therefore hangs off globalThis: every copy in the process sees ONE store, and a
++// frame captured by one bundle is readable and wipeable by all of them.
++interface State { store: Map<string, Entry>; totalBytes: number }
++const STATE_KEY = Symbol.for('natively.volatileImages.v1');
++const g = globalThis as unknown as Record<symbol, State | undefined>;
++const state: State = (g[STATE_KEY] ??= { store: new Map(), totalBytes: 0 });
++// Map iteration order is insertion order, so the first key is always the oldest.
++const store = state.store;
++
++const keyOf = (p: string): string => path.resolve(p);
++
++function dropEntry(key: string): boolean {
++  const entry = store.get(key);
++  if (!entry) return false;
++  try { entry.data.fill(0); } catch { /* never throw from wipe */ }
++  state.totalBytes -= entry.data.length;
++  store.delete(key);
++  return true;
++}
++
++function enforceCaps(keep: string): void {
++  while (store.size > VOLATILE_MAX_ENTRIES || state.totalBytes > VOLATILE_MAX_BYTES) {
++    const oldest = store.keys().next().value;
++    if (oldest === undefined || oldest === keep) break;
++    dropEntry(oldest);
++  }
++}
++
++/**
++ * Register `data` under `imagePath`. With `adopt` the store takes ownership of
++ * the buffer (the caller must not zero or reuse it); otherwise it keeps its own
++ * copy. Replacing an existing entry zeroes the old bytes.
++ */
++export function putVolatileImage(imagePath: string, data: Buffer | Uint8Array, opts: { adopt?: boolean } = {}): void {
++  const key = keyOf(imagePath);
++  dropEntry(key);
++  const owned = opts.adopt && Buffer.isBuffer(data) ? data : Buffer.from(data);
++  store.set(key, { data: owned, mtimeMs: Date.now() });
++  state.totalBytes += owned.length;
++  enforceCaps(key);
++}
++
++export function isVolatileImage(imagePath: string): boolean {
++  return typeof imagePath === 'string' && store.has(keyOf(imagePath));
++}
++
++/** A private COPY of the stored bytes (callers zero what they read), or null. */
++export function readVolatileImage(imagePath: string): Buffer | null {
++  const entry = typeof imagePath === 'string' ? store.get(keyOf(imagePath)) : undefined;
++  return entry ? Buffer.from(entry.data) : null;
++}
++
++/** Zero and forget one entry. True when an entry existed. Never throws. */
++export function wipeVolatileImage(imagePath: string): boolean {
++  try { return typeof imagePath === 'string' && dropEntry(keyOf(imagePath)); } catch { return false; }
++}
++
++/** Zero and forget every entry (quit / meeting end). Returns how many. */
++export function wipeAllVolatileImages(): number {
++  let n = 0;
++  for (const key of [...store.keys()]) if (dropEntry(key)) n++;
++  return n;
++}
++
++export function volatileImageStats(): { entries: number; bytes: number } {
++  return { entries: store.size, bytes: state.totalBytes };
++}
++
++// ── store-first replacements for the fs calls the screenshot path used ─────────
++
++export interface ImageStat { size: number; mtimeMs: number; isFile(): boolean }
++
++/** Bytes of a stored or on-disk image. Stored entries return a private copy. */
++export async function readImageBytes(imagePath: string): Promise<Buffer> {
++  const mem = readVolatileImage(imagePath);
++  if (mem) return mem;
++  return fs.promises.readFile(imagePath);
++}
++
++export function readImageBytesSync(imagePath: string): Buffer {
++  const mem = readVolatileImage(imagePath);
++  if (mem) return mem;
++  return fs.readFileSync(imagePath);
++}
++
++export function imageExists(imagePath: string): boolean {
++  return isVolatileImage(imagePath) || fs.existsSync(imagePath);
++}
++
++export function statImageSync(imagePath: string): ImageStat {
++  const entry = typeof imagePath === 'string' ? store.get(keyOf(imagePath)) : undefined;
++  if (entry) return { size: entry.data.length, mtimeMs: entry.mtimeMs, isFile: () => true };
++  return fs.statSync(imagePath);
++}
++
++export async function statImage(imagePath: string): Promise<ImageStat> {
++  const entry = typeof imagePath === 'string' ? store.get(keyOf(imagePath)) : undefined;
++  if (entry) return { size: entry.data.length, mtimeMs: entry.mtimeMs, isFile: () => true };
++  return fs.promises.stat(imagePath);
++}
++
++/** Async first `length` bytes (magic-number sniffing) without copying the whole frame. */
++export async function readImageHeader(imagePath: string, length = 12): Promise<Buffer> {
++  const entry = typeof imagePath === 'string' ? store.get(keyOf(imagePath)) : undefined;
++  if (entry) return Buffer.from(entry.data.subarray(0, length));
++  const fh = await fs.promises.open(imagePath, 'r');
++  try {
++    const header = Buffer.alloc(length);
++    const { bytesRead } = await fh.read(header, 0, length, 0);
++    return header.subarray(0, bytesRead);
++  } finally {
++    await fh.close(); // Windows: an open handle blocks later deletes
++  }
++}
++
++/** First `length` bytes (magic-number sniffing) without copying the whole frame. */
++export function readImageHeaderSync(imagePath: string, length = 12): Buffer {
++  const entry = typeof imagePath === 'string' ? store.get(keyOf(imagePath)) : undefined;
++  if (entry) return Buffer.from(entry.data.subarray(0, length));
++  const fd = fs.openSync(imagePath, 'r');
++  try {
++    const header = Buffer.alloc(length);
++    const n = fs.readSync(fd, header, 0, length, 0);
++    return header.subarray(0, n);
++  } finally {
++    try { fs.closeSync(fd); } catch { /* best effort */ }
++  }
++}
+diff --git a/electron/services/secureWipe.ts b/electron/services/secureWipe.ts
+index 9fad826c..931433f6 100644
+--- a/electron/services/secureWipe.ts
++++ b/electron/services/secureWipe.ts
+@@ -10,6 +10,7 @@
+ // unlink; callers must close handles first. Best-effort; never throws.
+ 
+ import fs from 'node:fs';
++import { wipeVolatileImage } from './screen/volatileImages';
+ 
+ /** Zero a Buffer in place. Returns the same buffer. */
+ export function zeroBuffer(buf: Buffer | Uint8Array | null | undefined): void {
+@@ -23,6 +24,7 @@ export function zeroBuffer(buf: Buffer | Uint8Array | null | undefined): void {
+  * persist in free space; the real fix is not writing sensitive data to disk.
+  */
+ export async function secureWipeFile(filePath: string): Promise<boolean> {
++  if (wipeVolatileImage(filePath)) return true; // in-memory frame: zeroed and forgotten, no file ever existed
+   try {
+     const stat = await fs.promises.stat(filePath);
+     if (stat.isFile()) {
+@@ -51,6 +53,7 @@ export async function secureWipeFile(filePath: string): Promise<boolean> {
+ 
+ /** Sync best-effort zero + unlink. Never throws. */
+ export function secureWipeFileSync(filePath: string): boolean {
++  if (wipeVolatileImage(filePath)) return true; // in-memory frame: zeroed and forgotten, no file ever existed
+   try {
+     const stat = fs.statSync(filePath);
+     if (stat.isFile() && stat.size > 0) {

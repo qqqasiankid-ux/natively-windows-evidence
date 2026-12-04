@@ -1,0 +1,155 @@
+From 9a88cd062633b65c269115ae68dd9cd9794a5b2a Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:33:39 -0500
+Subject: [PATCH 033/130] preflight/setup/ci: Electron 42+ downloads its binary
+ lazily; doctor no longer triggers the download (and its stdout noise), setup
+ and CI fetch it explicitly
+
+---
+ .github/workflows/ci.yml                   |  6 ++++++
+ scripts/__tests__/preflight-probe.test.mjs | 21 +++++++++++++--------
+ scripts/preflight-lib.mjs                  | 21 ++++++++++++++-------
+ scripts/setup.mjs                          | 11 +++++++++--
+ 4 files changed, 42 insertions(+), 17 deletions(-)
+
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index a2734bf6..754df53b 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -53,6 +53,12 @@ jobs:
+         id: install
+         run: npm ci
+ 
++      # Electron >= 42 downloads its binary on first use, not during `npm ci`. Fetch it once, visibly,
++      # so a download failure fails here instead of surfacing as a missing runtime probe later.
++      - name: Download Electron binary
++        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
++        run: node node_modules/electron/install.js
++
+       # Without the private premium submodule exactly two TS2307 errors are expected (both import
+       # ../premium/electron/services/licenseVerifyPolicy). Anything else, including a crashed
+       # compiler, fails the step. bash exists on both runners; plain `run:` would not tolerate them.
+diff --git a/scripts/__tests__/preflight-probe.test.mjs b/scripts/__tests__/preflight-probe.test.mjs
+index 6bdcebaf..70917553 100644
+--- a/scripts/__tests__/preflight-probe.test.mjs
++++ b/scripts/__tests__/preflight-probe.test.mjs
+@@ -6,7 +6,6 @@ import { EventEmitter } from 'node:events';
+ import fs from 'node:fs';
+ import os from 'node:os';
+ import path from 'node:path';
+-import { createRequire } from 'node:module';
+ import { fileURLToPath } from 'node:url';
+ 
+ import { runElectronProbe, runtimeChecks } from '../preflight-lib.mjs';
+@@ -64,12 +63,19 @@ test('runtimeChecks prefixes names, coerces unknown levels to warn, and keeps th
+   assert.deepEqual(checks.map((c) => [c.level, c.name]), [['ok', 'runtime:x'], ['warn', 'runtime:y']]);
+ });
+ 
+-test('missing Electron binary is a clear fail pointing at npm ci, not a crash', async () => {
++test('missing Electron: no package -> fail pointing at npm ci; package without the (lazily downloaded) binary -> warn pointing at install.js; neither crashes nor downloads', async () => {
+   const empty = fs.mkdtempSync(path.join(tmp, 'noelectron-'));
+-  const [c] = await runtimeChecks({ root: empty });
+-  assert.equal(c.level, 'fail');
+-  assert.equal(c.name, 'runtime:electron-binary');
++  let [c] = await runtimeChecks({ root: empty });
++  assert.deepEqual([c.level, c.name], ['fail', 'runtime:electron-binary']);
+   assert.match(c.remediation, /npm ci/);
++
++  const pkgOnly = fs.mkdtempSync(path.join(tmp, 'nobinary-'));
++  fs.mkdirSync(path.join(pkgOnly, 'node_modules', 'electron'), { recursive: true });
++  fs.writeFileSync(path.join(pkgOnly, 'node_modules', 'electron', 'package.json'), '{}');
++  [c] = await runtimeChecks({ root: pkgOnly });
++  assert.deepEqual([c.level, c.name], ['warn', 'runtime:electron-binary']);
++  assert.match(c.remediation, /node node_modules\/electron\/install\.js/);
++  assert.ok(!fs.existsSync(path.join(pkgOnly, 'node_modules', 'electron', 'dist')), 'the doctor must not trigger the download');
+ });
+ 
+ function fakeSpawn(log) {
+@@ -104,9 +110,8 @@ test('spawn is shell-free with array args; hard timeout kills via the platform t
+ });
+ 
+ test('real Electron on this host: headless run exits on its own and reports only this platform\'s checks', async (t) => {
+-  let bin = null;
+-  try { bin = createRequire(path.join(root, 'package.json'))('electron'); } catch { /* not installed */ }
+-  if (typeof bin !== 'string' || !fs.existsSync(bin)) return t.skip('electron binary not installed');
++  const rel = (() => { try { return fs.readFileSync(path.join(root, 'node_modules', 'electron', 'path.txt'), 'utf8').trim(); } catch { return null; } })();
++  if (!rel || !fs.existsSync(path.join(root, 'node_modules', 'electron', 'dist', rel))) return t.skip('electron binary not downloaded');
+   const checks = await runtimeChecks({ root });
+   const names = checks.map((c) => c.name);
+   assert.ok(checks.length > 0 && names.every((n) => n.startsWith('runtime:')));
+diff --git a/scripts/preflight-lib.mjs b/scripts/preflight-lib.mjs
+index 87ad85dc..f344f479 100644
+--- a/scripts/preflight-lib.mjs
++++ b/scripts/preflight-lib.mjs
+@@ -4,7 +4,6 @@
+ // (undici puts the offending header VALUE, i.e. the key, in some messages).
+ 
+ import { spawn, spawnSync } from 'node:child_process';
+-import { createRequire } from 'node:module';
+ import fs from 'node:fs';
+ import os from 'node:os';
+ import path from 'node:path';
+@@ -85,11 +84,16 @@ export function killTree(child, platform = process.platform) {
+   try { child.kill('SIGKILL'); } catch { /* already gone */ }
+ }
+ 
+-function resolveElectronBinary(root) {
++/** Locate the Electron binary WITHOUT require('electron'): since Electron 42+ that require downloads the binary on first use (and logs to stdout). */
++function resolveElectronBinary(root, env = process.env) {
++  const dir = path.join(root, 'node_modules', 'electron');
++  if (!fs.existsSync(path.join(dir, 'package.json'))) return { missing: 'package' };
+   try {
+-    const p = createRequire(path.join(root, 'package.json'))('electron'); // the npm package exports the binary path
+-    return typeof p === 'string' && fs.existsSync(p) ? p : null;
+-  } catch { return null; }
++    const rel = fs.readFileSync(path.join(dir, 'path.txt'), 'utf8').trim() || 'electron'; // the install records where the binary is
++    const bin = path.join(env.ELECTRON_OVERRIDE_DIST_PATH || path.join(dir, 'dist'), rel);
++    if (fs.existsSync(bin)) return { bin };
++  } catch { /* not downloaded yet */ }
++  return { missing: 'binary' };
+ }
+ 
+ const clip = (s, n = 600) => String(s ?? '').slice(0, n);
+@@ -126,9 +130,12 @@ export function runElectronProbe({ electronPath, scriptPath, timeoutMs = 15_000,
+ 
+ /** Run the probe and return doctor results [{level,name,detail,remediation}], all prefixed `runtime:`. */
+ export async function runtimeChecks({ root, platform = process.platform, ...opts }) {
+-  const electronPath = opts.electronPath ?? resolveElectronBinary(root);
++  const found = opts.electronPath ? { bin: opts.electronPath } : resolveElectronBinary(root);
++  const electronPath = found.bin;
+   if (!electronPath) {
+-    return [{ level: 'fail', name: 'runtime:electron-binary', detail: 'Electron binary not found (node_modules/electron/path.txt or dist/ missing)', remediation: 'Run `npm ci` (the Electron binary downloads during install; check network/proxy and re-run).' }];
++    return found.missing === 'package'
++      ? [{ level: 'fail', name: 'runtime:electron-binary', detail: 'electron package not installed (node_modules/electron missing)', remediation: 'Run `npm ci` (or `npm run setup`), then re-run.' }]
++      : [{ level: 'warn', name: 'runtime:electron-binary', detail: 'Electron binary not downloaded yet (Electron fetches it on first use, not during `npm ci`); OS permissions NOT checked', remediation: 'Run `node node_modules/electron/install.js` (needs network; `npm run setup` does it for you), then re-run.' }];
+   }
+   const r = await runElectronProbe({ electronPath, scriptPath: opts.scriptPath ?? path.join(root, 'scripts', 'preflight-electron.cjs'), platform, ...opts });
+   if (platform === 'darwin' && !opts.electronPath) spawnSync('security', ['delete-generic-password', '-s', KEYCHAIN_ITEM], { stdio: 'ignore', timeout: 5_000 }); // safeStorage leaves one keychain item behind
+diff --git a/scripts/setup.mjs b/scripts/setup.mjs
+index cc07406c..99b253fa 100644
+--- a/scripts/setup.mjs
++++ b/scripts/setup.mjs
+@@ -77,14 +77,21 @@ async function main() {
+       + `        ${process.platform === 'win32' ? 'Windows: winget install OpenJS.NodeJS.LTS' : 'macOS: brew install node@22 (or nvm install 22)'} — then open a NEW terminal and run \`npm run setup\`.\n`);
+     return 1;
+   }
+-  say('1/3 Node OK; 2/3 installing dependencies with `npm ci` (the postinstall compiles native modules and downloads ~150 MB of models: several minutes on a clean machine)...');
++  say('1/4 Node OK; 2/4 installing dependencies with `npm ci` (the postinstall compiles native modules and downloads ~150 MB of models: several minutes on a clean machine)...');
+   const [cmd, args, opts] = npmInvocation(['ci', '--no-audit', '--no-fund', '--foreground-scripts']);
+   const install = await run(cmd, args, opts);
+   if (install.code !== 0) {
+     process.stderr.write(`\n[setup] \`npm ci\` failed (exit ${install.code}).\n${installHints(process.platform, install.tail).map((h) => `  -> ${h}`).join('\n')}\n`);
+     return 1;
+   }
+-  say('3/3 running the preflight doctor...');
++  // Electron >= 42 fetches its binary on first use, not during `npm ci`; do it here so the doctor and the first launch are not surprised.
++  say('3/4 downloading the Electron binary...');
++  const dl = await run(process.execPath, [path.join(root, 'node_modules', 'electron', 'install.js')], { shell: false });
++  if (dl.code !== 0) {
++    process.stderr.write('\n[setup] The Electron binary download failed.\n  -> Check your network/proxy/VPN (it comes from github.com / artifacts.electronjs.org; set ELECTRON_MIRROR to use a mirror), then run `npm run setup` again.\n');
++    return 1;
++  }
++  say('4/4 running the preflight doctor...');
+   const pre = await run(process.execPath, [path.join(root, 'scripts', 'preflight-doctor.mjs'), '--warnings-ok', '--validate-api-keys'], { shell: false });
+   if (pre.code !== 0) { process.stderr.write('\n[setup] Dependencies installed, but the preflight found a blocker (see [FAIL] above). Fix it and run `npm run preflight`.\n'); return 1; }
+   say('done. Start the app in development with `npm run app:dev` (warnings above are optional capabilities, not blockers).');

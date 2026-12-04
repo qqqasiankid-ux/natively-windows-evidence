@@ -1,0 +1,115 @@
+From f18222c581b14fc105da1871838c025d31e49a0d Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 14:07:30 -0500
+Subject: [PATCH 044/130] Frame store: evict derived frames (optimizer outputs,
+ crops) before the user's own captures
+
+---
+ .../__tests__/VolatileImages.test.mjs         | 15 ++++++++++++
+ electron/services/screen/BrowserPageCrop.ts   |  2 +-
+ electron/services/screen/ImageOptimizer.ts    |  2 +-
+ electron/services/screen/volatileImages.ts    | 23 +++++++++++++------
+ 4 files changed, 33 insertions(+), 9 deletions(-)
+
+diff --git a/electron/services/__tests__/VolatileImages.test.mjs b/electron/services/__tests__/VolatileImages.test.mjs
+index 2b82dcc9..7be06959 100644
+--- a/electron/services/__tests__/VolatileImages.test.mjs
++++ b/electron/services/__tests__/VolatileImages.test.mjs
+@@ -145,3 +145,18 @@ test('state is shared through globalThis so every bundled copy of the module see
+   assert.equal(state.store.size, 1);
+   clean();
+ });
++
++test('bounded: derived frames (optimizer outputs, crops) are evicted BEFORE the user\'s own captures', () => {
++  clean();
++  const primary = Buffer.alloc(8, 7);
++  vol.putVolatileImage(p('primary.png'), primary, { adopt: true }); // the OLDEST entry, a real capture
++  for (let i = 0; i < vol.VOLATILE_MAX_ENTRIES + 10; i++) vol.putVolatileImage(p(`d${i}.jpg`), Buffer.alloc(8, 1), { derived: true });
++  assert.ok(vol.isVolatileImage(p('primary.png')), 'a long run of derived outputs must not push the attached screenshot out');
++  assert.deepEqual([...primary], new Array(8).fill(7), 'and it is untouched');
++  assert.equal(vol.volatileImageStats().entries, vol.VOLATILE_MAX_ENTRIES);
++  assert.equal(vol.isVolatileImage(p('d0.jpg')), false, 'the oldest derived entry went first');
++  // with nothing derived left, the oldest primary is the one to go
++  for (let i = 0; i < vol.VOLATILE_MAX_ENTRIES; i++) vol.putVolatileImage(p(`c${i}.png`), Buffer.alloc(8, 2));
++  assert.equal(vol.isVolatileImage(p('primary.png')), false);
++  clean();
++});
+diff --git a/electron/services/screen/BrowserPageCrop.ts b/electron/services/screen/BrowserPageCrop.ts
+index 2b1040c4..bb31bdb0 100644
+--- a/electron/services/screen/BrowserPageCrop.ts
++++ b/electron/services/screen/BrowserPageCrop.ts
+@@ -400,7 +400,7 @@ export async function cropToBrowserPageArea(
+       zeroBuffer(cropped);
+       throw new Error(`Suspiciously small crop: ${outPath} (${size} bytes)`);
+     }
+-    putVolatileImage(outPath, cropped, { adopt: true });
++    putVolatileImage(outPath, cropped, { adopt: true, derived: true });
+     return crop;
+   } finally {
+     zeroBuffer(source);
+diff --git a/electron/services/screen/ImageOptimizer.ts b/electron/services/screen/ImageOptimizer.ts
+index ad6b9938..d7845e1d 100644
+--- a/electron/services/screen/ImageOptimizer.ts
++++ b/electron/services/screen/ImageOptimizer.ts
+@@ -261,7 +261,7 @@ export class ImageOptimizer {
+     // A virtual path: the store owns `buffer` from here and zeroes it on cleanup().
+     const outPath = path.join(this.tempDir, `${uuidv4()}.${ext}`);
+     const outputByteSize = buffer.byteLength;
+-    putVolatileImage(outPath, buffer, { adopt: true });
++    putVolatileImage(outPath, buffer, { adopt: true, derived: true });
+ 
+     const result: OptimizedImage = {
+       path: outPath,
+diff --git a/electron/services/screen/volatileImages.ts b/electron/services/screen/volatileImages.ts
+index 92ae5199..803c6c20 100644
+--- a/electron/services/screen/volatileImages.ts
++++ b/electron/services/screen/volatileImages.ts
+@@ -22,7 +22,7 @@ import path from 'node:path';
+ export const VOLATILE_MAX_ENTRIES = 64;
+ export const VOLATILE_MAX_BYTES = 384 * 1024 * 1024;
+ 
+-interface Entry { data: Buffer; mtimeMs: number }
++interface Entry { data: Buffer; mtimeMs: number; derived: boolean }
+ 
+ // scripts/build-electron.js bundles every entry point on its own, so this module can be
+ // inlined into several output files (main.js, a worker, a test importing one file). The
+@@ -46,24 +46,33 @@ function dropEntry(key: string): boolean {
+   return true;
+ }
+ 
++/**
++ * Over a cap, drop the oldest DERIVED entry first (an optimizer output or a crop: it can be
++ * made again from its source), and a primary capture only when no derived entry is left.
++ * Plain oldest-first would let a long session of optimizer outputs push the user's own
++ * attached screenshots out of memory.
++ */
+ function enforceCaps(keep: string): void {
+   while (store.size > VOLATILE_MAX_ENTRIES || state.totalBytes > VOLATILE_MAX_BYTES) {
+-    const oldest = store.keys().next().value;
+-    if (oldest === undefined || oldest === keep) break;
+-    dropEntry(oldest);
++    let victim: string | undefined;
++    for (const [k, e] of store) { if (k !== keep && e.derived) { victim = k; break; } }
++    if (victim === undefined) for (const k of store.keys()) { if (k !== keep) { victim = k; break; } }
++    if (victim === undefined) break;
++    dropEntry(victim);
+   }
+ }
+ 
+ /**
+  * Register `data` under `imagePath`. With `adopt` the store takes ownership of
+  * the buffer (the caller must not zero or reuse it); otherwise it keeps its own
+- * copy. Replacing an existing entry zeroes the old bytes.
++ * copy. `derived` marks something that can be regenerated from another frame (evicted first).
++ * Replacing an existing entry zeroes the old bytes.
+  */
+-export function putVolatileImage(imagePath: string, data: Buffer | Uint8Array, opts: { adopt?: boolean } = {}): void {
++export function putVolatileImage(imagePath: string, data: Buffer | Uint8Array, opts: { adopt?: boolean; derived?: boolean } = {}): void {
+   const key = keyOf(imagePath);
+   dropEntry(key);
+   const owned = opts.adopt && Buffer.isBuffer(data) ? data : Buffer.from(data);
+-  store.set(key, { data: owned, mtimeMs: Date.now() });
++  store.set(key, { data: owned, mtimeMs: Date.now(), derived: opts.derived === true });
+   state.totalBytes += owned.length;
+   enforceCaps(key);
+ }

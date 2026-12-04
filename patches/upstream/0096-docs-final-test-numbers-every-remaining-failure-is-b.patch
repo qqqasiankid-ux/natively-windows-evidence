@@ -1,0 +1,41 @@
+From fd4d11602a47b03dd9f03896fc1843a73249f8cf Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:41:45 -0500
+Subject: [PATCH 096/130] docs: final test numbers; every remaining failure is
+ behind the private premium submodule
+
+---
+ docs/audit/2026-12-03-hardening.md | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/docs/audit/2026-12-03-hardening.md b/docs/audit/2026-12-03-hardening.md
+index 22c50865..6a999309 100644
+--- a/docs/audit/2026-12-03-hardening.md
++++ b/docs/audit/2026-12-03-hardening.md
+@@ -52,7 +52,7 @@ Evidence legend: **measured** (ran here) · **estimate** (published formula / ch
+ 
+ | Item | After | Kind |
+ |---|---|---|
+-| `npm test` (last full run) | 18,202 tests · 17,919 pass · **171 fail** · 6 cancelled · 105 skipped. Against the baseline failure set: **65 baseline failures fixed** (stale screenshot/vision fixtures and source pins, plus real races), **2 new that I introduced by moving the vision probe image into memory — fixed in the same round (file re-ran 30/30)**. 171 pre-existing failures remain (private `premium/` submodule absent; drifted source pins; sqlite temp-dir environment). | measured |
++| `npm test` (last full run) | 18,240 tests · 18,039 pass · **95 fail** · 0 cancelled · 105 skipped (baseline: 17,922 · 17,608 · 184 · 24 · 105). 236 baseline failure entries fixed; 1 failure that run was a flaky idle-timeout test whose cause (a destroyed stream's lazy open recreating a deleted partial file) is fixed in the app code and passes 10/10 under CPU load. **Every remaining failure traces to the empty private `premium/` submodule** (56 files name `premium/` themselves; 3 more reach it through `ipcHandlers.ts` requiring `premium/…/LicenseManager` / `licenseVerifyPolicy`; one is a deliberate `todo`). | measured |
+ | `typecheck:electron` (TS7 and TS5), root `typecheck:ts7` | only the same 2 premium errors / clean | measured |
+ | `npm audit --omit=dev` | **0** | measured |
+ | `npm audit` (all) | 8: electron-builder chain (moderate; the offered fix is a *downgrade* to 25.1.0, not applied) + **1 high `tar` reachable only through dev-time `node-gyp`** (node-gyp 13.1.0 still needs tar 7) | measured |
+@@ -64,6 +64,8 @@ Evidence legend: **measured** (ran here) · **estimate** (published formula / ch
+ | Duplicate screenshots in one request | attachment image tokens **−80 %** (5 identical), −66.7 % (3), −60 % (1 distinct of 5); whole turn **−35 % / −21 % / −26 %**; no real change ever dropped in 8 scenarios | estimate over measured replay |
+ | Local stages, 1080p / 2880×1800 | collapse of a 5-frame tray p50 50–165 ms, max 344 ms; per-capture decode→hash→encode p95 ≤ 235 ms | measured (synthetic, loaded machine) |
+ 
++Real product bugs found while repairing the old tests: the exam-answer toast called the raw `setVisibleOnAllWorkspaces(true)`, which flips the macOS activation policy (a Dock tile could appear in undetectable/exam mode) — now `setVisibleOnAllWorkspacesKeepingDock`; the Parakeet/Nemotron partial-file race above; the vision-capability probe left a temp file. The toast fix is source-pinned only and needs a physical macOS check.
++
+ ## 4. Not met / not done — read this before trusting the rest
+ 
+ 1. **">= 70 % token reduction on duplicate/static screens" is met for attachment image tokens (−80 %), not for a whole turn (−35 %).** The replay benchmark's 98 % comes from a *cross-turn* gate that skips an entire answer when the screen is unchanged. It is **not enabled**: a one-glyph edit is invisible to dHash + block grids, the repo pins that the screen record never takes a perceptual match, and I cannot run live quality evaluations here. It lives in the benchmark (`strategy=proposed`) as the documented upper bound.
+@@ -71,7 +73,7 @@ Evidence legend: **measured** (ran here) · **estimate** (published formula / ch
+ 3. **Active (mid-capture) CPU/RAM of the whole app was NOT measured** (needs Screen Recording permission); idle was, with the caveats in §3. The unpackaged production build cannot load its `file://` renderer, so the idle numbers use the Vite dev renderer.
+ 4. **Capture exclusion is unverified end to end.** The live check skipped (Screen Recording `denied` for the runner). macOS 15+ ScreenCaptureKit may ignore `NSWindowSharingNone`; Windows < 19041 shows a black box instead of excluding. No UI string claims invisibility (pinned by a test).
+ 5. **Windows 10 / 11: nothing executed.** All Windows branches (build classification, DPAPI, `taskkill`, mixed DPI, global shortcuts, cropper shield order) have injected-platform unit tests only. `ci.yml` has never run on GitHub.
+-6. **About 170 pre-existing test failures remain** (none new): tests that import the private `premium/` submodule (absent — needs credentials), and source-pin tests that drifted from `main.ts` / `ipcHandlers.ts`. "100 % pass" is therefore not achievable in this environment.
++6. **95 pre-existing test failures remain, all behind the private `premium/` submodule** (absent; needs credentials). The ~60 other failing files were repaired: stale source pins and fixtures (the meeting DB is `app.db`, renamed from `natively.db`; frames are in memory; `main.ts` handlers gained parameters), plus three real product bugs the repairs surfaced (below). "100 % pass" is therefore not achievable without that submodule.
+ 7. **EDR / antivirus risk is reported, not reduced.** Process masquerading (`audiodg.exe` / `corespeechd`, `appId` `com.apple.corespeechd`), `powershell -EncodedCommand` + `Add-Type` in `BrowserPageCrop.ts` (also the assessment-refusal retry), global low-level keyboard/mouse hooks, window-title enumeration, no Windows code signing. I did not extend or harden any of these; the recommendation is removal, not polish.
+ 8. Still open (found, not fixed): `AntigravityService.ts` embeds a vendor OAuth client secret (a build-time bake-in like the calendar secret is possible but needs a release gate); `EmbeddingProviderResolver` has its own loopback list; `docs/releases/v3.2.1.md` still says Electron 43.7.7; the auto-start Hindsight server cannot run from a Windows source checkout (it now fails with a typed error instead of `ENOENT`); a user-saved `http://<remote>` custom embedding endpoint is now refused (by design).
+ 

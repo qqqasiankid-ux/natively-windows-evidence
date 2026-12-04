@@ -1,0 +1,160 @@
+From 5e9d1bccb548d17e23ab316ce61d95b022f5955b Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:18:52 -0500
+Subject: [PATCH 007/130] Embeddings: bound Ollama/OpenAI fetches with
+ AbortSignal timeouts
+
+---
+ ...ddingProviderHungSocket2026_12_03.test.mjs | 62 +++++++++++++++++++
+ .../rag/providers/OllamaEmbeddingProvider.ts  | 13 +++-
+ .../rag/providers/OpenAIEmbeddingProvider.ts  |  9 ++-
+ 3 files changed, 79 insertions(+), 5 deletions(-)
+ create mode 100644 electron/rag/__tests__/EmbeddingProviderHungSocket2026_12_03.test.mjs
+
+diff --git a/electron/rag/__tests__/EmbeddingProviderHungSocket2026_12_03.test.mjs b/electron/rag/__tests__/EmbeddingProviderHungSocket2026_12_03.test.mjs
+new file mode 100644
+index 00000000..40007639
+--- /dev/null
++++ b/electron/rag/__tests__/EmbeddingProviderHungSocket2026_12_03.test.mjs
+@@ -0,0 +1,62 @@
++// Ollama / OpenAI embedding providers against a socket that never answers.
++// EmbeddingPipeline races a 30 s timer, but the losing fetch used to stay open
++// (socket + body leak) and isAvailable() had no bound at all, so a wedged
++// local Ollama daemon froze provider resolution at boot.
++//
++// Run with: NATIVELY_CORE_SMOKE=1 node scripts/build-electron.js && node --test electron/rag/__tests__/EmbeddingProviderHungSocket2026_12_03.test.mjs
++import { test, after } from 'node:test';
++import assert from 'node:assert/strict';
++import http from 'node:http';
++import path from 'node:path';
++import { createRequire } from 'node:module';
++import { fileURLToPath } from 'node:url';
++
++const __dirname = path.dirname(fileURLToPath(import.meta.url));
++const require = createRequire(import.meta.url);
++const dist = path.resolve(__dirname, '../../../dist-electron/electron/rag/providers');
++const { OllamaEmbeddingProvider } = require(path.join(dist, 'OllamaEmbeddingProvider.js'));
++const { OpenAIEmbeddingProvider } = require(path.join(dist, 'OpenAIEmbeddingProvider.js'));
++
++const servers = [];
++function hungServer() {
++  return new Promise((resolve) => {
++    const state = { hits: 0, closedByClient: 0 };
++    const s = http.createServer((req) => { state.hits++; req.socket.on('close', () => state.closedByClient++); });
++    servers.push(s);
++    s.listen(0, '127.0.0.1', () => resolve({ state, url: `http://127.0.0.1:${s.address().port}` }));
++  });
++}
++after(() => { for (const s of servers) { s.closeAllConnections?.(); s.close(); } });
++
++const realTimeout = AbortSignal.timeout;
++const shrink = () => { AbortSignal.timeout = (ms) => realTimeout.call(AbortSignal, Math.min(ms, 60)); };
++const restore = () => { AbortSignal.timeout = realTimeout; };
++const within = (ms, p) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`still pending after ${ms}ms`)), ms))]);
++
++test('Ollama: isAvailable() on a hung daemon resolves false, embed/embedQuery reject, and the socket is closed', async () => {
++  const { state, url } = await hungServer();
++  const p = new OllamaEmbeddingProvider(url);
++  shrink();
++  try {
++    assert.equal(await within(2000, p.isAvailable()), false);
++    await assert.rejects(within(2000, p.embed('hello')), (e) => e.name === 'TimeoutError' || /abort|timeout/i.test(e.message));
++    await assert.rejects(within(2000, p.embedQuery('hello')), (e) => e.name === 'TimeoutError' || /abort|timeout/i.test(e.message));
++  } finally { restore(); }
++  await new Promise((r) => setTimeout(r, 100));
++  assert.equal(state.hits, 3);
++  assert.equal(state.closedByClient, 3, 'aborted requests must release their sockets');
++});
++
++test('OpenAI: embed and embedBatch against a hung endpoint reject within the bound', async () => {
++  const { state, url } = await hungServer();
++  const p = new OpenAIEmbeddingProvider('sk-test', 'text-embedding-3-small', undefined, url);
++  shrink();
++  try {
++    await assert.rejects(within(2000, p.embed('hello')), (e) => e.name === 'TimeoutError' || /abort|timeout/i.test(e.message));
++    await assert.rejects(within(2000, p.embedBatch(['a', 'b'])), (e) => e.name === 'TimeoutError' || /abort|timeout/i.test(e.message));
++    assert.equal(await within(2000, p.isAvailable()), false);
++  } finally { restore(); }
++  await new Promise((r) => setTimeout(r, 100));
++  assert.equal(state.hits, 3);
++  assert.equal(state.closedByClient, 3);
++});
+diff --git a/electron/rag/providers/OllamaEmbeddingProvider.ts b/electron/rag/providers/OllamaEmbeddingProvider.ts
+index 75965220..79028290 100644
+--- a/electron/rag/providers/OllamaEmbeddingProvider.ts
++++ b/electron/rag/providers/OllamaEmbeddingProvider.ts
+@@ -5,6 +5,11 @@ import { embeddingSpaceKey } from '../embeddingSpace';
+ const DEFAULT_MODEL = 'nomic-embed-text';
+ const DEFAULT_DIMENSIONS = 768;
+ 
++// A cold model load on CPU can take tens of seconds, so embeds get a long
++// bound; the availability probe only lists tags and must answer fast.
++const EMBED_REQUEST_TIMEOUT_MS = 60_000;
++const TAGS_REQUEST_TIMEOUT_MS = 5_000;
++
+ export class OllamaEmbeddingProvider implements IEmbeddingProvider {
+   /**
+    * Which Ollama models take nomic's `search_document:` / `search_query:` task
+@@ -66,7 +71,7 @@ export class OllamaEmbeddingProvider implements IEmbeddingProvider {
+   async isAvailable(): Promise<boolean> {
+     try {
+       // Check if Ollama is running AND the model is pulled
+-      const res = await fetch(`${this.baseUrl}/api/tags`);
++      const res = await fetch(`${this.baseUrl}/api/tags`, { signal: AbortSignal.timeout(TAGS_REQUEST_TIMEOUT_MS) });
+       if (!res.ok) return false;
+       const data = await res.json();
+       return data.models?.some((m: any) => m.name.startsWith(this.model)) ?? false;
+@@ -85,7 +90,8 @@ export class OllamaEmbeddingProvider implements IEmbeddingProvider {
+     const res = await fetch(`${this.baseUrl}/api/embeddings`, {
+       method: 'POST',
+       headers: { 'Content-Type': 'application/json' },
+-      body: JSON.stringify({ model: this.model, prompt: prefixed })
++      body: JSON.stringify({ model: this.model, prompt: prefixed }),
++      signal: AbortSignal.timeout(EMBED_REQUEST_TIMEOUT_MS),
+     });
+     if (!res.ok) throw new Error(`Ollama embedding failed: ${res.statusText}`);
+     const data = await res.json();
+@@ -100,7 +106,8 @@ export class OllamaEmbeddingProvider implements IEmbeddingProvider {
+     const res = await fetch(`${this.baseUrl}/api/embeddings`, {
+       method: 'POST',
+       headers: { 'Content-Type': 'application/json' },
+-      body: JSON.stringify({ model: this.model, prompt: prefixed })
++      body: JSON.stringify({ model: this.model, prompt: prefixed }),
++      signal: AbortSignal.timeout(EMBED_REQUEST_TIMEOUT_MS),
+     });
+     if (!res.ok) throw new Error(`Ollama query embedding failed: ${res.statusText}`);
+     const data = await res.json();
+diff --git a/electron/rag/providers/OpenAIEmbeddingProvider.ts b/electron/rag/providers/OpenAIEmbeddingProvider.ts
+index 2b32c9aa..b5ec5138 100644
+--- a/electron/rag/providers/OpenAIEmbeddingProvider.ts
++++ b/electron/rag/providers/OpenAIEmbeddingProvider.ts
+@@ -9,6 +9,9 @@ import { embeddingSpaceKey } from '../embeddingSpace';
+  */
+ const SUPPORTS_DIMENSIONS = /^text-embedding-3-/;
+ 
++/** Same bound the sibling hosted providers use; a hung socket must not outlive the caller. */
++const REQUEST_TIMEOUT_MS = 30_000;
++
+ export class OpenAIEmbeddingProvider implements IEmbeddingProvider {
+   readonly name = 'openai';
+   readonly dimensions: number;
+@@ -91,7 +94,8 @@ export class OpenAIEmbeddingProvider implements IEmbeddingProvider {
+         'Authorization': `Bearer ${this.apiKey}`,
+         'Content-Type': 'application/json'
+       },
+-      body: this.body(text)
++      body: this.body(text),
++      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+     });
+     if (!res.ok) throw await this.errorFromResponse(res, 'embedding');
+     const data = await res.json();
+@@ -109,7 +113,8 @@ export class OpenAIEmbeddingProvider implements IEmbeddingProvider {
+         'Authorization': `Bearer ${this.apiKey}`,
+         'Content-Type': 'application/json'
+       },
+-      body: this.body(texts)
++      body: this.body(texts),
++      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+     });
+     if (!res.ok) throw await this.errorFromResponse(res, 'batch embedding');
+     const data = await res.json();

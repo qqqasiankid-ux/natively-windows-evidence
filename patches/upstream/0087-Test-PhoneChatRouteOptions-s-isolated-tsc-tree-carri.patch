@@ -1,0 +1,28 @@
+From d52484ffcb3e6cc7960e932ed8522b5d4e8eac7a Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:28:02 -0500
+Subject: [PATCH 087/130] Test: PhoneChatRouteOptions's isolated tsc tree
+ carries src/lib/*.mjs (examQuickAnswer.ts imports examMode.mjs, tsc does not
+ emit .mjs)
+
+---
+ electron/services/__tests__/PhoneChatRouteOptions.test.mjs | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/electron/services/__tests__/PhoneChatRouteOptions.test.mjs b/electron/services/__tests__/PhoneChatRouteOptions.test.mjs
+index 9e0d18d0..f4a3a492 100644
+--- a/electron/services/__tests__/PhoneChatRouteOptions.test.mjs
++++ b/electron/services/__tests__/PhoneChatRouteOptions.test.mjs
+@@ -40,6 +40,12 @@ const distDir = (() => {
+     '-p', path.join('electron', 'tsconfig.emit.json'),
+     '--outDir', target,
+   ], { cwd: repoRoot, stdio: 'pipe' }); } catch { /* expected */ }
++  // tsc emits no .mjs, but the electron code imports some from src/lib (examQuickAnswer.ts -> examMode.mjs);
++  // the esbuild bundle inlines them, this per-file tree must carry them.
++  fs.cpSync(path.join(repoRoot, 'src', 'lib'), path.join(target, 'src', 'lib'), {
++    recursive: true,
++    filter: (from) => fs.statSync(from).isDirectory() || from.endsWith('.mjs'),
++  });
+   if (!fs.existsSync(path.join(target, 'electron/llm/index.js'))) {
+     throw new Error('tsc emission failed — LLMHelper.js missing from isolated tree');
+   }

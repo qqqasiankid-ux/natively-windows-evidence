@@ -1,0 +1,205 @@
+From bada0efcb5f512a00e68561506f30acddfde8f53 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:31:40 -0500
+Subject: [PATCH 029/130] Model downloads: idle (stall) timeout instead of
+ 5-min wall-clock cap that made 650MB files undownloadable on slow links
+
+---
+ ...odelDownloadIdleTimeout2026_12_03.test.mjs | 73 +++++++++++++++++++
+ .../audio/whisper/nemotron/downloadFiles.ts   | 13 +++-
+ .../audio/whisper/parakeet/downloadFiles.ts   | 27 ++++++-
+ 3 files changed, 106 insertions(+), 7 deletions(-)
+ create mode 100644 electron/audio/whisper/__tests__/ModelDownloadIdleTimeout2026_12_03.test.mjs
+
+diff --git a/electron/audio/whisper/__tests__/ModelDownloadIdleTimeout2026_12_03.test.mjs b/electron/audio/whisper/__tests__/ModelDownloadIdleTimeout2026_12_03.test.mjs
+new file mode 100644
+index 00000000..32e89ea0
+--- /dev/null
++++ b/electron/audio/whisper/__tests__/ModelDownloadIdleTimeout2026_12_03.test.mjs
+@@ -0,0 +1,73 @@
++// Parakeet / Nemotron model downloads: a STALLED connection is cut off, a SLOW
++// one that keeps delivering is not. The first timeout commit gave each file a
++// 5-minute wall-clock deadline (AbortSignal.timeout over the whole body), so a
++// 650-700 MB file on anything under ~2.3 MB/s was aborted, its partial deleted
++// and the download restarted from zero on every attempt: it could never finish.
++//
++// Run with: NATIVELY_CORE_SMOKE=1 node scripts/build-electron.js && node --test electron/audio/whisper/__tests__/ModelDownloadIdleTimeout2026_12_03.test.mjs
++import { test, mock } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import { createRequire } from 'node:module';
++import { fileURLToPath } from 'node:url';
++
++const __dirname = path.dirname(fileURLToPath(import.meta.url));
++const require = createRequire(import.meta.url);
++const dist = path.resolve(__dirname, '../../../../dist-electron/electron/audio/whisper');
++const { downloadParakeetFiles } = require(path.join(dist, 'parakeet/downloadFiles.js'));
++const { downloadNemotronFiles } = require(path.join(dist, 'nemotron/downloadFiles.js'));
++
++const realSetTimeout = globalThis.setTimeout;
++const realFetch = globalThis.fetch;
++const realAbortTimeout = AbortSignal.timeout;
++const sleep = (ms) => new Promise((r) => realSetTimeout(r, ms));
++const within = (ms, p) => Promise.race([p, sleep(ms).then(() => { throw new Error(`still pending after ${ms}ms`); })]);
++
++/** fetch() whose body honours init.signal; `feed(push, end)` decides the pacing. */
++function fakeFetch(feed, contentLength) {
++  return async (_url, init) => {
++    const body = new ReadableStream({
++      start(controller) {
++        init?.signal?.addEventListener('abort', () => { try { controller.error(init.signal.reason); } catch { /* closed */ } }, { once: true });
++        feed((bytes) => controller.enqueue(new Uint8Array(bytes)), () => controller.close());
++      },
++    });
++    return { ok: true, status: 200, headers: { get: (h) => (h === 'content-length' ? String(contentLength) : null) }, body };
++  };
++}
++
++test('Parakeet: a slow link that keeps delivering outlives the old 5-minute wall-clock deadline', async () => {
++  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'natively-dl-slow-'));
++  AbortSignal.timeout = (ms) => realAbortTimeout.call(AbortSignal, Math.min(ms, 120)); // old code's 300 s becomes 120 ms
++  globalThis.fetch = fakeFetch((push, end) => {
++    (async () => { for (let i = 0; i < 10; i++) { await sleep(50); push(10); } end(); })();
++  }, 100);
++  try {
++    await within(5000, downloadParakeetFiles(dir, { repo: 'r', files: [{ path: 'a.bin', approxBytes: 100 }] }, () => {}));
++    assert.equal(fs.statSync(path.join(dir, 'a.bin')).size, 100);
++  } finally { globalThis.fetch = realFetch; AbortSignal.timeout = realAbortTimeout; fs.rmSync(dir, { recursive: true, force: true }); }
++});
++
++for (const [name, run] of [
++  ['Parakeet', (dir) => downloadParakeetFiles(dir, { repo: 'r', files: [{ path: 'a.bin', approxBytes: 100 }] }, () => {})],
++  ['Nemotron', (dir) => downloadNemotronFiles(dir, () => {})],
++]) {
++  test(`${name}: a connection that goes silent is aborted after the idle window and leaves no partial file`, async () => {
++    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'natively-dl-stall-'));
++    globalThis.fetch = fakeFetch((push) => { push(10); /* then silence */ }, 100);
++    mock.timers.enable({ apis: ['setTimeout'] });
++    try {
++      const done = run(dir).then(() => 'resolved', (e) => e);
++      await new Promise((r) => setImmediate(r)); // let the first chunk land and the idle timer re-arm
++      await new Promise((r) => setImmediate(r));
++      mock.timers.tick(10 * 60_000);
++      const outcome = await within(3000, done);
++      assert.ok(outcome instanceof Error, `expected a rejection, got ${outcome}`);
++      assert.match(outcome.message, /no data|abort/i);
++      const leftovers = fs.readdirSync(dir, { recursive: true }).filter((f) => String(f).includes('.partial.'));
++      assert.deepEqual(leftovers, []);
++    } finally { mock.timers.reset(); globalThis.fetch = realFetch; fs.rmSync(dir, { recursive: true, force: true }); }
++  });
++}
+diff --git a/electron/audio/whisper/nemotron/downloadFiles.ts b/electron/audio/whisper/nemotron/downloadFiles.ts
+index 7043c900..45d09648 100644
+--- a/electron/audio/whisper/nemotron/downloadFiles.ts
++++ b/electron/audio/whisper/nemotron/downloadFiles.ts
+@@ -21,7 +21,7 @@ import path from 'path';
+ import { finished } from 'stream/promises';
+ 
+ import { NEMOTRON_REQUIRED_FILES } from '../modelManager';
+-import { cleanOrphanedPartialFiles } from '../parakeet/downloadFiles';
++import { cleanOrphanedPartialFiles, idleWatchdog } from '../parakeet/downloadFiles';
+ 
+ export const NEMOTRON_REPO = 'onnx-community/nemotron-3.5-asr-streaming-0.6b-onnx-int4';
+ // Single source of truth for the file list lives in modelManager.ts (Task 2) —
+@@ -46,8 +46,6 @@ const APPROX_BYTES: Record<(typeof NEMOTRON_REQUIRED_FILES)[number], number> = {
+   'tokenizer.json': 660_000, 'vocab.txt': 65_000, 'tokenizer_config.json': 200,
+ };
+ const TOTAL_APPROX_BYTES = Object.values(APPROX_BYTES).reduce((a, b) => a + b, 0);
+-// Bound each model-file request; partial files are removed on failure.
+-const DOWNLOAD_TIMEOUT_MS = 300_000;
+ 
+ export async function downloadNemotronFiles(
+   destDir: string,
+@@ -78,8 +76,12 @@ export async function downloadNemotronFiles(
+       continue;
+     }
+     const url = `https://huggingface.co/${NEMOTRON_REPO}/resolve/main/${file}`;
+-    const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
++    // Idle (stall) timeout, not a wall-clock cap: see idleWatchdog.
++    const idle = idleWatchdog();
++    let response: Response;
++    try { response = await fetch(url, { signal: idle.signal }); } catch (e) { idle.stop(); throw e; }
+     if (!response.ok || !response.body) {
++      idle.stop();
+       throw new Error(`Failed to download ${file}: HTTP ${response.status}`);
+     }
+     // Content-Length, when the server sends one, is the ground truth for how
+@@ -100,6 +102,7 @@ export async function downloadNemotronFiles(
+       while (true) {
+         const { done, value } = await reader.read();
+         if (done) break;
++        idle.touch();
+         fileBytes += value.byteLength;
+         // Honor WriteStream backpressure: write() returning false means the
+         // internal buffer is over its highWaterMark — await 'drain' before
+@@ -135,6 +138,8 @@ export async function downloadNemotronFiles(
+       fileStream.destroy();
+       try { fs.rmSync(partialPath, { force: true }); } catch { /* still locked — cleanOrphanedPartialFiles gets it later */ }
+       throw downloadErr;
++    } finally {
++      idle.stop();
+     }
+     downloadedSoFar += fileBytes;
+   }
+diff --git a/electron/audio/whisper/parakeet/downloadFiles.ts b/electron/audio/whisper/parakeet/downloadFiles.ts
+index fcf62bdf..87eaca3f 100644
+--- a/electron/audio/whisper/parakeet/downloadFiles.ts
++++ b/electron/audio/whisper/parakeet/downloadFiles.ts
+@@ -48,8 +48,23 @@ export interface ParakeetDownloadSet {
+   files: readonly ParakeetDownloadFile[];
+ }
+ 
+-// Bound each model-file request; partial files are removed on failure.
+-const DOWNLOAD_TIMEOUT_MS = 300_000;
++// A download that delivers nothing for this long is dead. Not a wall-clock cap
++// on the file: 650+ MB on a slow link legitimately takes longer than any fixed
++// total, and aborting it deletes the partial, so it could never finish.
++const DOWNLOAD_IDLE_TIMEOUT_MS = 60_000;
++
++/** Signal for one request that aborts after `idleMs` without `touch()`; `stop()` when done. */
++export function idleWatchdog(idleMs: number = DOWNLOAD_IDLE_TIMEOUT_MS): { signal: AbortSignal; touch(): void; stop(): void } {
++  const controller = new AbortController();
++  let timer: ReturnType<typeof setTimeout> | undefined;
++  const stop = (): void => clearTimeout(timer);
++  const touch = (): void => {
++    stop();
++    timer = setTimeout(() => controller.abort(new Error(`no data for ${idleMs / 1000}s`)), idleMs);
++  };
++  touch();
++  return { signal: controller.signal, touch, stop };
++}
+ 
+ // Measured from the Hugging Face tree API. Only the decoder and vocabulary
+ // differ between the two exports.
+@@ -170,8 +185,11 @@ export async function downloadParakeetFiles(
+ 
+     const urlPath = file.split('/').map(encodeURIComponent).join('/');
+     const url = `https://huggingface.co/${set.repo}/resolve/${set.revision ?? 'main'}/${urlPath}`;
+-    const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
++    const idle = idleWatchdog();
++    let response: Response;
++    try { response = await fetch(url, { signal: idle.signal }); } catch (e) { idle.stop(); throw e; }
+     if (!response.ok || !response.body) {
++      idle.stop();
+       throw new Error(`Failed to download ${file}: HTTP ${response.status}`);
+     }
+ 
+@@ -186,6 +204,7 @@ export async function downloadParakeetFiles(
+       while (true) {
+         const { done, value } = await reader.read();
+         if (done) break;
++        idle.touch();
+         fileBytes += value.byteLength;
+         if (!fileStream.write(value)) {
+           await new Promise<void>((resolve) => fileStream.once('drain', resolve));
+@@ -226,6 +245,8 @@ export async function downloadParakeetFiles(
+         /* ignore */
+       }
+       throw downloadErr;
++    } finally {
++      idle.stop();
+     }
+ 
+     downloadedSoFar += approxBytes;

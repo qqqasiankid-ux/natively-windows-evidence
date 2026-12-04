@@ -1,0 +1,1718 @@
+From 882b18bc951e5ded052b9c6f9f65ff8b7088477a Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 21:39:08 -0500
+Subject: [PATCH 097/130] Gates 1-5: static-screen vision gate, display-change
+ + crash recovery, opt-in funnel, lint/test/privacy gates
+
+---
+ CHANGELOG.md                                  |   8 ++
+ benchmarks/screen-token-replay/replay.mjs     |  20 ++-
+ docs/audit/2026-12-03-gates-round1.md         | 117 +++++++++++++++
+ electron/WindowHelper.ts                      |  48 +++++++
+ electron/ipcHandlers.ts                       |  34 +++++
+ electron/main.ts                              |  83 +++++++++++
+ electron/preload.ts                           |   2 +
+ electron/services/FunnelTelemetry.ts          |  10 +-
+ .../FunnelRepairs2026_10_06.test.mjs          |   6 +-
+ .../__tests__/FunnelRunEnd2026_11_14.test.mjs |   6 +-
+ .../FunnelTelemetry2026_10_01.test.mjs        |  20 ++-
+ .../RendererCrashAnswerRestore.test.mjs       |  86 +++++++++++
+ .../__tests__/VisionStaticScreenGate.test.mjs | 101 +++++++++++++
+ electron/services/restorableAnswers.ts        |  55 +++++++
+ electron/services/screen/FrameChangeGate.ts   |  57 ++++++++
+ electron/services/screen/visionSendGate.ts    |  17 +++
+ .../__tests__/DisplayChangeRecovery.test.mjs  |  71 +++++++++
+ electron/utils/displayRecovery.ts             |  32 +++++
+ eslint.config.mjs                             |  65 +++++++++
+ package.json                                  |   7 +-
+ scripts/bench-token-replay.mjs                |   9 +-
+ scripts/e2e/lib/scorer.mjs                    |   1 -
+ scripts/run-tests.mjs                         | 116 +++++++++++++++
+ scripts/verify-privacy-gates.mjs              | 136 ++++++++++++++++++
+ src/components/NativelyInterface.tsx          |  21 +++
+ ...nalIpcChainShortCircuit2026_08_22.test.mjs |   2 +
+ src/lib/funnel/README.md                      |   4 +-
+ src/types/electron.d.ts                       |   1 +
+ tests/capture/capture-exclusion.check.mjs     |  80 ++++++++++-
+ tests/e2e-modes/_coding-channel-probe.mjs     |   1 -
+ 30 files changed, 1194 insertions(+), 22 deletions(-)
+ create mode 100644 docs/audit/2026-12-03-gates-round1.md
+ create mode 100644 electron/services/__tests__/RendererCrashAnswerRestore.test.mjs
+ create mode 100644 electron/services/__tests__/VisionStaticScreenGate.test.mjs
+ create mode 100644 electron/services/restorableAnswers.ts
+ create mode 100644 electron/services/screen/visionSendGate.ts
+ create mode 100644 electron/utils/__tests__/DisplayChangeRecovery.test.mjs
+ create mode 100644 electron/utils/displayRecovery.ts
+ create mode 100644 eslint.config.mjs
+ create mode 100644 scripts/run-tests.mjs
+ create mode 100644 scripts/verify-privacy-gates.mjs
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 795980c7..6a6352a3 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -4,6 +4,14 @@
+ 
+ ### Added
+ 
++- **Static-screen vision gate** — a capture that shows the same screen as the last one sent costs zero vision tokens. The comparison is perceptual (dHash + a 64×36 luma grid + mean luma), not bytes or paths, so two separate captures of an unchanged screen still collapse. Changed screens are always sent; unreadable images are never dropped.
++- **Display-change recovery** — adding, removing or rescaling a monitor restores window placement and re-asserts capture exclusion / dock stealth within half a second. `display-metrics-changed` is debounced, so dragging a window between displays does not thrash the WindowServer.
++- **Renderer-crash answer restore** — finalized answers are cached in the main process for the running meeting; a crashed renderer is reloaded and pulls them back, instead of coming back with an empty overlay.
++- **Verification gates** — `npm run lint`, `npm run verify:privacy` (plaintext-key and analytics scan) and `npm test` now run on this repo without the private premium submodule; the capture-exclusion harness survives macOS colour management.
++
++### Changed
++
++- **Remote funnel telemetry is opt-in** — a packaged install sends no funnel events or checkout tags unless `telemetryEnabled` is explicitly true. The local JSONL telemetry stays on.
+ - **Switch report** — when the Natively key switch moves your settings to Natively API, puts them back, or holds back (a meeting is running, the key was refused, no answer), the app now sends one anonymous count of that decision with yes/no flags for which settings moved. No setting value, key or provider name is sent.
+ 
+ ### Changed
+diff --git a/benchmarks/screen-token-replay/replay.mjs b/benchmarks/screen-token-replay/replay.mjs
+index 6963d4e1..5274f0bd 100644
+--- a/benchmarks/screen-token-replay/replay.mjs
++++ b/benchmarks/screen-token-replay/replay.mjs
+@@ -161,7 +161,7 @@ async function signature(png, P) {
+  * profile, gate, prepass }.
+  */
+ export async function replayScenario(scenario, strategy, ctx) {
+-  if (!['baseline', 'batch_dedupe', 'proposed'].includes(strategy.name)) throw new Error(`replayScenario: unsupported strategy ${strategy.name}`);
++  if (!['baseline', 'batch_dedupe', 'proposed', 'cross_turn'].includes(strategy.name)) throw new Error(`replayScenario: unsupported strategy ${strategy.name}`);
+   const { dist, workDir, assumptions } = ctx;
+   const { PerceptualHash: P, ImageOptimizer, ScreenUnderstanding, preparedJpeg } = dist;
+   const run = `${scenario.name}-${strategy.name}`;
+@@ -222,6 +222,14 @@ export async function replayScenario(scenario, strategy, ctx) {
+     return { critical: tCrit, total: performance.now() - t0 };
+   };
+ 
++  // Shipped cross-turn gate (gate 5): real product module, one reference per scope.
++  const crossTurnGate = strategy.name === 'cross_turn'
++    ? (dist.FrameChangeGate?.CrossTurnFrameGate ? new dist.FrameChangeGate.CrossTurnFrameGate() : null)
++    : null;
++  if (strategy.name === 'cross_turn' && !crossTurnGate) {
++    throw new Error('this dist-electron build has no FrameChangeGate.CrossTurnFrameGate: rebuild');
++  }
++
+   let frames = scenario.frames;
+   if (strategy.name === 'batch_dedupe') {
+     // ProcessingHelper.processScreenshots(): dHash(threshold 0) + brightness dedupe over one request's paths.
+@@ -247,6 +255,14 @@ export async function replayScenario(scenario, strategy, ctx) {
+ 
+     if (strategy.name === 'baseline') {
+       ({ critical: frameCritical, total: frameTotal } = await currentBehaviour(filePath, f.png));
++    } else if (strategy.name === 'cross_turn') {
++      const tg = performance.now();
++      sent = await crossTurnGate.shouldSend('answer', filePath);
++      const dg = performance.now() - tg;
++      gateMs.push(dg);
++      reasons[sent ? 'changed' : 'unchanged'] = (reasons[sent ? 'changed' : 'unchanged'] || 0) + 1;
++      frameCritical = frameTotal = dg;
++      if (sent) ({ critical: frameCritical, total: frameTotal } = await currentBehaviour(filePath, f.png));
+     } else if (strategy.name === 'batch_dedupe') {
+       sent = f._keep;
+       if (sent) ({ critical: frameCritical, total: frameTotal } = await currentBehaviour(filePath, f.png));
+@@ -518,7 +534,7 @@ export async function runBenchmark({ dist, workDir, scenarios, strategies, size,
+       if (global.gc) global.gc();
+       if (tray) {
+         if (strategy.name === 'baseline' || strategy.name === 'shipped') byStrategy[strategy.name] = await replayTrayScenario(scenario, strategy, ctx);
+-        else if (strategy.name === 'proposed') byStrategy.proposed = await replayScenario(newestPerRequest(scenario), strategy, ctx); // cross-turn upper bound
++        else if (strategy.name === 'proposed' || strategy.name === 'cross_turn') byStrategy[strategy.name] = await replayScenario(newestPerRequest(scenario), strategy, ctx); // cross-turn: upper bound / shipped gate
+       } else if (strategy.name === 'shipped') byStrategy.shipped = await collapseSafety(scenario, ctx);
+       else byStrategy[strategy.name] = await replayScenario(scenario, strategy, ctx);
+     }
+diff --git a/docs/audit/2026-12-03-gates-round1.md b/docs/audit/2026-12-03-gates-round1.md
+new file mode 100644
+index 00000000..d27fd2dc
+--- /dev/null
++++ b/docs/audit/2026-12-03-gates-round1.md
+@@ -0,0 +1,117 @@
++# Gate evidence — 2026-12-03 (round 1 of the hardening goal)
++
++Scope: this checkout, macOS 27.2.1 (arm64). Windows work is reviewed and
++covered by automated branch tests; it is NOT physically executed.
++
++## Gate 1 — build, typecheck, lint, tests
++
++| Gate | Command | Result |
++| --- | --- | --- |
++| Renderer build | `npm run build` | **exit 0** (Vite, 12.3 s) |
++| Electron build | `natively_core_smoke=1 npm run build:electron` | **exit 0** |
++| Renderer typecheck | `node node_modules/typescript7/lib/tsc.js -p tsconfig.json --noEmit` | **exit 0** |
++| Electron typecheck | `node node_modules/typescript7/lib/tsc.js -p electron/tsconfig.json --noEmit` | **exit 0** |
++| Lint | `npm run lint` (new ESLint flat config) | **exit 0** |
++| Tests | `npm test` (new `scripts/run-tests.mjs`) | **exit 0** — 18/18 chunks, 17,935 tests, 17,836 pass, 0 fail |
++
++The private `premium` submodule is not present in this checkout. The runner
++skips 70 test files that need it (65 by source reference, 5 that reach it at
++runtime through `ipcHandlers`/`LicenseManager`); 1,407 core files run. A local,
++gitignored `premium/electron/services/licenseVerifyPolicy.ts` dev shim restores
++the two exports the core app requires (`normalizePastedKey`,
++`classifyProVerify`), so `typecheck:electron` and the core licence tests are
++real. A checkout with the submodule runs every test unchanged.
++
++`npm run verify:gates` chains typecheck + lint + tests.
++
++## Gate 2 — keys at rest and non-configured traffic
++
++- `npm run verify:privacy` (new): scans the real user-data folder
++  (`~/Library/Application Support/Natively`) and tracked source text for
++  provider-prefixed key shapes; asserts no PostHog/Axiom/Sentry dependency or
++  reference; asserts the remote funnel requires `telemetryEnabled === true`.
++  **PASS** — zero plaintext keys found on disk or in tracked sources.
++- `Issue322KeychainPersistence` (keychain/DPAPI + encrypted fallback): **10/10 pass**.
++- Remote funnel telemetry is now **opt-in**. A packaged install with no setting
++  sends no funnel event and tags no checkout link (new test;
++  `FunnelTelemetry` **39/39**).
++- Not yet proven: runtime egress capture of a packaged boot (every main-process
++  `fetch`). Remaining gate-2 work.
++
++## Gate 3 — capture exclusion
++
++`tests/capture/capture-exclusion.check.mjs`, run in Electron on this Mac:
++
++```
++A protected on : protected=0.0% control=99.4%
++B protection off: protected=99.5% control=99.4%
++C re-protect + hide/show: protected=0.0% control=99.4%
++PASS on darwin 27.2.1
++```
++
++The harness was fixed for colour-managed displays (P3/macOS colour management
++moved `rgb(10,200,80)` to `(91,197,95)`, so the old exact-RGB check reported
++"control not visible"). It now measures each window's own device-pixel
++rectangle and accepts the colour-managed tint, with phase B still proving the
++capture is not blind.
++
++Taskbar/Dock/switcher absence is covered by automated tests
++(`WindowsTaskbarPolicy`, `ActivationPolicyOrdering`, `DockTransition`,
++`UndetectableDockLeak*`) but **requires physical Windows + macOS verification**
++(Spotlight/Alt-Tab/Dock/Mission Control/OBS).
++
++## Gate 4 — display refresh and renderer crash
++
++- `display-metrics-changed` is now bound (debounced 250 ms) to
++  `AppState.recoverAfterDisplayChange()`: launcher bounds are clamped/centred
++  onto a surviving display, filled/zoomed state follows, the overlay group is
++  re-clamped, content protection is re-applied to every window, and the macOS
++  dock/stealth loop is re-asserted. `DisplayChangeRecovery` **7/7 pass**
++  (bounds math is platform-neutral; Windows and macOS share it).
++- Finalized answers (suggested / manual / refined) are cached in the MAIN
++  process, meeting-scoped, bounded at 20 and 30 minutes. A reloaded renderer
++  pulls them once on mount via `get-restorable-answers`; the cache is cleared
++  where a meeting actually starts. `RendererCrashAnswerRestore` **6/6 pass**.
++  The existing `render-process-gone` auto-reload (crash-loop capped at 3/60 s)
++  remains the recovery path.
++- Not yet measured end-to-end on a real crashed window (would need CDP-driven
++  crash injection); the 500 ms budget is a debounce+sync-work bound, not a
++  stopwatch reading.
++
++## Gate 5 — token profiler
++
++`node scripts/bench-token-replay.mjs --frames=20 --scenarios=static,static_noise --strategies=baseline,cross_turn --assert`
++
++- `static`: 20 captures → **1 sent**, 87% fewer whole-turn tokens.
++- `static_noise`: 20 captures → **1 sent**, 90% fewer.
++- Verdicts: `h_crossTurnZeroVisionTokensOnUnchangedScreens: true`,
++  `i_crossTurnNeverMissesARealChange: true`.
++- `VisionStaticScreenGate` **7/7**: 20 separate captures of an unchanged screen
++  send exactly one image; a changed screen, a new scope, a missing file and a
++  junk file are all sent; `clear()` reopens the first send.
++
++The gate compares dHash (≤6 bits) AND a 64×36 luma grid (<8 changed cells)
++AND mean luma (≤2). It is wired into the answer image path after the in-request
++tray collapse, before optimization/upload, and preserves formula images. A
++non-decodable frame is always sent.
++
++## Not done / remaining
++
++- **Rebrand to a 4–5 letter name**: the visible brand is still `Natively`; the
++  process identity is the existing stealth disguise (`corespeechd` / `audiodg`),
++  not a brand. This is a large, test-heavy rename still to do.
++- Physical Windows 10/11 run: capture exclusion, Alt+Tab/Taskbar, DPAPI,
++  installer.
++- Runtime network egress capture (gate 2 second half).
++- Full premium-dependent suite (private submodule).
++
++## Cross-platform analysis
++
++- Shared, platform-neutral and executed here: display-recovery bounds math,
++  vision gate, answer cache, privacy scan, ESLint/typecheck/build.
++- macOS-only executed: `setContentProtection` → `NSWindowSharingNone`
++  (`desktopCapturer`), dock/activation-policy re-assert.
++- Windows branches reviewed + unit-tested, not executed:
++  `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` via the same
++  `setContentProtection` path, `WS_EX_TOOLWINDOW`/`WS_EX_NOACTIVATE`
++  (`windowsTaskbarPolicy`, `windowsFocusPolicy`), DPAPI via `safeStorage`.
+diff --git a/electron/WindowHelper.ts b/electron/WindowHelper.ts
+index a6b6a329..c08d3c1e 100644
+--- a/electron/WindowHelper.ts
++++ b/electron/WindowHelper.ts
+@@ -27,6 +27,7 @@ import { resizeEnvelopeFor, OVERLAY_PANEL_INSET } from '../src/lib/overlayCustom
+ import { decideLauncherClose } from '../src/lib/launcherCloseDecision.mjs';
+ import { DEV_SERVER_URL } from './devServerUrl';
+ import { shortcutRestoreBounds, shortcutRestoreDisplay } from './utils/shortcutRestore';
++import { isWindowOnAnyDisplay, recoverBoundsForDisplayChange } from './utils/displayRecovery';
+ 
+ const isEnvDev = process.env.NODE_ENV === 'development';
+ const isPackaged = app.isPackaged;
+@@ -2526,6 +2527,53 @@ export class WindowHelper {
+     return minimum;
+   }
+ 
++  /**
++   * A monitor was added/removed/rescaled: put the launcher back on a real
++   * display and keep a filled/zoomed launcher filling the display it lands on.
++   * Called from main's debounced `display-metrics-changed` handler, which also
++   * re-asserts capture exclusion. Never throws; a removed display must not take
++   * the main process down.
++   */
++  public recoverAfterDisplayChange(): void {
++    try {
++      const launcher = this.launcherWindow;
++      if (launcher && !launcher.isDestroyed()) {
++        const bounds = launcher.getBounds();
++        const display = screen.getDisplayMatching(bounds);
++        const onAnyDisplay = isWindowOnAnyDisplay(
++          bounds,
++          screen.getAllDisplays().map((d) => d.workArea),
++        );
++        let target: Electron.Rectangle;
++        if (this.launcherFilled) {
++          target = { ...display.workArea };
++        } else if (this.launcherZoomed) {
++          target = zoomedLauncherBounds(display.workArea);
++        } else {
++          target = recoverBoundsForDisplayChange(bounds, display.workArea, onAnyDisplay, { launcher: true });
++        }
++        if (target.x !== bounds.x || target.y !== bounds.y || target.width !== bounds.width || target.height !== bounds.height) {
++          launcher.setBounds(target, false);
++          const actual = launcher.getBounds();
++          this.launcherPosition = { x: actual.x, y: actual.y };
++          this.launcherSize = { width: actual.width, height: actual.height };
++        }
++        this.refreshLauncherMinimum(display.workArea);
++      }
++    } catch (err) {
++      console.warn('[WindowHelper] launcher display-change recovery failed (non-fatal):', err);
++    }
++
++    try {
++      if (this.overlayWindow && !this.overlayWindow.isDestroyed()) {
++        this.clampOverlayGroupIntoWorkArea();
++        this.positionOverlayAuxWindows();
++      }
++    } catch (err) {
++      console.warn('[WindowHelper] overlay display-change recovery failed (non-fatal):', err);
++    }
++  }
++
+   /** Position before show/expand, synchronously on Electron's main process. */
+   public prepareShortcutRestore(): void {
+     const win = this.getMainWindow();
+diff --git a/electron/ipcHandlers.ts b/electron/ipcHandlers.ts
+index e73816b5..84d8f481 100644
+--- a/electron/ipcHandlers.ts
++++ b/electron/ipcHandlers.ts
+@@ -2391,6 +2391,13 @@ export function initializeIpcHandlers(appState: AppState): void {
+     return appState.getIsMeetingActive();
+   });
+ 
++  // Renderer-crash recovery (gate 4): the reloaded overlay asks main for the
++  // answers that were on screen. Main owns the cache; the crashed renderer
++  // cannot. Empty outside a running meeting.
++  safeHandle('get-restorable-answers', async () => {
++    return appState.getRestorableAnswers();
++  });
++
+   safeHandle('reset-queues', async () => {
+     try {
+       appState.clearQueues();
+@@ -18150,6 +18157,31 @@ export function initializeIpcHandlers(appState: AppState): void {
+     }
+   }
+ 
++  /**
++   * Cross-turn vision gate (gate 5): if this capture shows the same screen the
++   * last capture sent for this handler showed, drop it — a static screen must
++   * cost zero vision tokens after the first look. Formula images are distinct
++   * by construction and always stay. Never throws; on any doubt the list comes
++   * back unchanged.
++   */
++  async function dropUnchangedScreens(paths: string[], label: string): Promise<string[]> {
++    if (!Array.isArray(paths) || paths.length === 0) return paths;
++    try {
++      const { getVisionSendGate } = require('./services/screen/visionSendGate') as typeof import('./services/screen/visionSendGate');
++      const { FORMULA_IMAGE_PREFIX } = require('./services/formulaScreenshotHandoff') as typeof import('./services/formulaScreenshotHandoff');
++      const gate = getVisionSendGate();
++      const kept: string[] = [];
++      for (const p of paths) {
++        if (path.basename(p).startsWith(FORMULA_IMAGE_PREFIX)) { kept.push(p); continue; }
++        if (await gate.shouldSend(label, p)) kept.push(p);
++        else console.log(`[IPC] ${label}: screenshot shows the same screen as the last one sent — no vision call`, { path: path.basename(p) });
++      }
++      return kept;
++    } catch {
++      return paths;
++    }
++  }
++
+   // Shared helper: validate, then run images through the vision-first ImageOptimizer
+   // so downstream provider calls send compressed JPEG payloads instead of raw retina PNGs.
+   // Falls back to the original paths if optimization fails — image input is more important
+@@ -18161,6 +18193,8 @@ export function initializeIpcHandlers(appState: AppState): void {
+   ): Promise<string[]> {
+     if (paths.length === 0) return paths;
+     paths = await dropDuplicateScreens(paths, handlerLabel);
++    paths = await dropUnchangedScreens(paths, handlerLabel);
++    if (paths.length === 0) return paths;
+     try {
+       const { getImageOptimizer } = require('./services/screen/ImageOptimizer');
+       const optimizer = getImageOptimizer();
+diff --git a/electron/main.ts b/electron/main.ts
+index 5ca55bd8..0d0a61b0 100644
+--- a/electron/main.ts
++++ b/electron/main.ts
+@@ -28,6 +28,7 @@ import { classifySttError } from "./audio/sttErrorClassifier.mjs"
+ import { SttReconnectNotice } from "./audio/sttReconnectNotice.mjs"
+ import { CaptureRecoveryLatch } from "./audio/captureRecoveryLatch.mjs"
+ import { OutputRouteMismatchDetector } from "./audio/outputRouteMismatch.mjs"
++import { RestorableAnswerCache, type RestorableAnswerKind } from "./services/restorableAnswers"
+ import { FatalMainProcessCoordinator } from "./utils/fatalMainProcess"
+ import { installResilientDnsLookup } from "./utils/resilientDnsLookup"
+ import { trustSystemCertificates } from "./utils/systemCertificates"
+@@ -1585,6 +1586,9 @@ interface CaptureChannelStartResult {
+ }
+ 
+ export class AppState {
++  // Answers shown this meeting, kept in the MAIN process so a crashed
++  // renderer can be reloaded and rehydrated (gate 4). Meeting-scoped.
++  private readonly restorableAnswers = new RestorableAnswerCache();
+   private static instance: AppState | null = null
+ 
+   private windowHelper: WindowHelper
+@@ -2863,6 +2867,25 @@ export class AppState {
+     return this.isMeetingActive;
+   }
+ 
++  /** Record a finalized answer for renderer-crash recovery (main-process memory). */
++  public recordRestorableAnswer(kind: RestorableAnswerKind, answer: unknown, question: unknown): void {
++    try {
++      this.restorableAnswers.record(kind, answer, question);
++    } catch (err) {
++      console.warn('[Main] could not record restorable answer (non-fatal):', err);
++    }
++  }
++
++  /** Answers to rehydrate after a renderer crash; empty outside a running meeting. */
++  public getRestorableAnswers(): import('./services/restorableAnswers').RestorableAnswer[] {
++    if (!this.isMeetingActive) return [];
++    return this.restorableAnswers.snapshot();
++  }
++
++  public clearRestorableAnswers(): void {
++    this.restorableAnswers.clear();
++  }
++
+   /** A meeting start is queued or under way (MeetingLifecycleQueue.hasPendingStart). */
+   public hasPendingMeetingStart(): boolean {
+     return this._meetingLifecycle.hasPendingStart();
+@@ -8017,6 +8040,14 @@ export class AppState {
+ 
+   private async startMeetingTransition(metadata?: any): Promise<void> {
+     console.log('[Main] Starting Meeting...', metadata);
++    // A new meeting starts with no on-screen answer to restore, and its first
++    // capture must be sent even if it looks like the previous meeting's last
++    // screen. Both caches are meeting-scoped; clear them where the start
++    // actually runs (inside the lifecycle queue), not in the public wrapper.
++    this.clearRestorableAnswers();
++    try {
++      (require('./services/screen/visionSendGate') as typeof import('./services/screen/visionSendGate')).clearVisionSendGate();
++    } catch { /* gate is optional in a partial build */ }
+     this._meetingAudioRequest = metadata?.audio
+       ? { inputDeviceId: metadata.audio.inputDeviceId, outputDeviceId: metadata.audio.outputDeviceId }
+       : null;
+@@ -9095,6 +9126,7 @@ export class AppState {
+       // what it answered (the live "late CGPA answer" report). The renderer
+       // uses this stamp to drop or visibly label stale finals.
+       this.sendToWindow(win, 'intelligence-suggested-answer', { answer, question, confidence, generationId, sourceLabel: sourceLabel ?? 'General knowledge', emittedAt: Date.now(), ...(stopReason ? { stopReason } : {}) })
++      this.recordRestorableAnswer('suggested', answer, question);
+ 
+     })
+ 
+@@ -9158,6 +9190,7 @@ export class AppState {
+       this.copyExamAnswerText(answer);
+       const win = answerWindow()
+       this.sendToWindow(win, 'intelligence-refined-answer', { answer, intent })
++      this.recordRestorableAnswer('refined', answer, intent);
+ 
+     })
+ 
+@@ -9236,6 +9269,7 @@ export class AppState {
+       this.copyExamAnswerText(answer);
+       const win = answerWindow()
+       this.sendToWindow(win, 'intelligence-manual-result', { answer, question })
++      this.recordRestorableAnswer('manual', answer, question);
+ 
+     })
+ 
+@@ -10482,6 +10516,31 @@ export class AppState {
+     this.notesWindowHelper.reassertContentProtection();
+   }
+ 
++  /**
++   * One entry point for an OS display change (add/remove/rescale/work-area
++   * move). Restores window placement, then re-asserts capture exclusion and
++   * the macOS dock/activation policy — the WindowServer can drop sharingType
++   * across a display reconfiguration. Cheap and idempotent; the caller
++   * debounces the event because it fires continuously during a drag.
++   */
++  public recoverAfterDisplayChange(): void {
++    try {
++      this.windowHelper.recoverAfterDisplayChange();
++    } catch (err) {
++      console.warn('[Main] window display-change recovery failed (non-fatal):', err);
++    }
++    try {
++      this.reassertAllContentProtection();
++    } catch (err) {
++      console.warn('[Main] content-protection re-assert after display change failed (non-fatal):', err);
++    }
++    try {
++      this.reassertUndetectableStealth();
++    } catch (err) {
++      console.warn('[Main] stealth re-assert after display change failed (non-fatal):', err);
++    }
++  }
++
+   public getUndetectable(): boolean {
+     return this.isUndetectable
+   }
+@@ -12207,6 +12266,30 @@ if (process.env.THINKING_MATRIX === '1') {
+     };
+     screen.on('display-added', revalidateOnDisplayChange);
+     screen.on('display-removed', revalidateOnDisplayChange);
++
++    // Placement + stealth recovery. display-metrics-changed fires continuously
++    // while the user drags a window across displays or the OS animates a
++    // resolution change, so coalesce to one recovery after the burst settles.
++    // 250 ms debounce keeps the whole recovery (bounds + content protection)
++    // well inside the 500 ms budget while never running mid-drag.
++    let displayRecoveryTimer: NodeJS.Timeout | null = null;
++    const recoverOnDisplayMetricsChange = () => {
++      if (displayRecoveryTimer) return;
++      displayRecoveryTimer = setTimeout(() => {
++        displayRecoveryTimer = null;
++        try {
++          appState.recoverAfterDisplayChange();
++        } catch (err) {
++          console.error('[Main] display-change recovery threw:', err);
++        }
++        revalidateOnDisplayChange();
++      }, 250);
++      displayRecoveryTimer.unref?.();
++    };
++    screen.on('display-metrics-changed', recoverOnDisplayMetricsChange);
++    app.once('before-quit', () => {
++      if (displayRecoveryTimer) clearTimeout(displayRecoveryTimer);
++    });
+   } catch (err) {
+     console.warn('[Main] screen display listeners unavailable — display-change shortcut recovery disabled:', err);
+   }
+diff --git a/electron/preload.ts b/electron/preload.ts
+index bf32271b..07e24c4f 100644
+--- a/electron/preload.ts
++++ b/electron/preload.ts
+@@ -934,6 +934,7 @@ interface ElectronAPI {
+   showOverlay: () => Promise<void>;
+   hideOverlay: () => Promise<void>;
+   getMeetingActive: () => Promise<boolean>;
++  getRestorableAnswers: () => Promise<Array<{ kind: 'suggested' | 'manual' | 'refined'; answer: string; question: string; at: number }>>;
+   onMeetingStateChanged: (callback: (data: { isActive: boolean }) => void) => () => void;
+   onWindowMaximizedChanged: (callback: (isMaximized: boolean) => void) => () => void;
+   onEnsureExpanded: (callback: () => void) => () => void;
+@@ -1861,6 +1862,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
+   showOverlay: () => ipcRenderer.invoke('show-overlay'),
+   hideOverlay: () => ipcRenderer.invoke('hide-overlay'),
+   getMeetingActive: () => ipcRenderer.invoke('get-meeting-active'),
++  getRestorableAnswers: () => ipcRenderer.invoke('get-restorable-answers'),
+   onMeetingStateChanged: (callback: (data: { isActive: boolean }) => void) => {
+     const subscription = (_: any, data: { isActive: boolean }) => callback(data);
+     ipcRenderer.on('meeting-state-changed', subscription);
+diff --git a/electron/services/FunnelTelemetry.ts b/electron/services/FunnelTelemetry.ts
+index acc0cdda..2d3690cb 100644
+--- a/electron/services/FunnelTelemetry.ts
++++ b/electron/services/FunnelTelemetry.ts
+@@ -13,7 +13,8 @@
+  * holds, from which the server works out the trial and the account.
+  *
+  * WHEN IT IS OFF
+- *   - The user turned telemetry off (settings `telemetryEnabled: false`).
++ *   - The user has not opted in (remote funnel defaults OFF since the
++ *     privacy hardening pass: only `telemetryEnabled === true` sends).
+  *   - The build is not packaged. A development or agent launch must never
+  *     report to production: `dev:agent` starts on fresh user data every time,
+  *     and each launch would read as a new install. Set NATIVELY_FUNNEL_ENDPOINT
+@@ -137,7 +138,12 @@ export class FunnelTelemetry {
+     public isEnabled(): boolean {
+         try {
+             if (!usageFlagEnabled(process.env.NATIVELY_FUNNEL_ENABLED)) return false;
+-            if (SettingsManager.getInstance().get('telemetryEnabled') === false) return false;
++            // OPT-IN. Remote funnel telemetry is the only traffic that is not
++            // a request the user configured (a provider call, an update check),
++            // so an install must not send it unless the user turned telemetry
++            // ON. Local-only TelemetryService JSONL still defaults on.
++            const setting = SettingsManager.getInstance().get('telemetryEnabled');
++            if (setting !== true && !this.devEndpoint()) return false;
+             return app.isPackaged || !!this.devEndpoint();
+         } catch {
+             return false;
+diff --git a/electron/services/__tests__/FunnelRepairs2026_10_06.test.mjs b/electron/services/__tests__/FunnelRepairs2026_10_06.test.mjs
+index 449c942d..9fa479e2 100644
+--- a/electron/services/__tests__/FunnelRepairs2026_10_06.test.mjs
++++ b/electron/services/__tests__/FunnelRepairs2026_10_06.test.mjs
+@@ -18,9 +18,11 @@ const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+ const origFetch = globalThis.fetch;
+ 
+ /** Load a fresh FunnelTelemetry against a fresh user-data directory. */
+-function load({ packaged = true, settings, env = {}, state } = {}) {
++function load({ packaged = true, settings, env = {}, state, optIn = true } = {}) {
+   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'funnel-repairs-'));
+-  if (settings) fs.writeFileSync(path.join(userData, 'settings.json'), JSON.stringify(settings));
++  // Remote funnel telemetry is opt-in; these cases model an install that opted in.
++  const effectiveSettings = optIn ? { telemetryEnabled: true, ...(settings ?? {}) } : (settings ?? {});
++  if (optIn || settings) fs.writeFileSync(path.join(userData, 'settings.json'), JSON.stringify(effectiveSettings));
+   if (state) fs.writeFileSync(path.join(userData, 'funnel_state.json'), JSON.stringify(state));
+   for (const k of ENV_KEYS) delete process.env[k];
+   Object.assign(process.env, env);
+diff --git a/electron/services/__tests__/FunnelRunEnd2026_11_14.test.mjs b/electron/services/__tests__/FunnelRunEnd2026_11_14.test.mjs
+index 4c43ce54..75ee80b0 100644
+--- a/electron/services/__tests__/FunnelRunEnd2026_11_14.test.mjs
++++ b/electron/services/__tests__/FunnelRunEnd2026_11_14.test.mjs
+@@ -26,9 +26,11 @@ const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+ const origFetch = globalThis.fetch;
+ 
+ /** Load a fresh FunnelTelemetry against a fresh user-data directory. */
+-function load({ packaged = true, settings, env = {}, state, marker, userData = fs.mkdtempSync(path.join(os.tmpdir(), 'funnel-run-end-')) } = {}) {
++function load({ packaged = true, settings, env = {}, state, marker, optIn = true, userData = fs.mkdtempSync(path.join(os.tmpdir(), 'funnel-run-end-')) } = {}) {
+   if (marker) fs.writeFileSync(path.join(userData, 'lifecycle-marker.json'), JSON.stringify(marker));
+-  if (settings) fs.writeFileSync(path.join(userData, 'settings.json'), JSON.stringify(settings));
++  // Remote funnel telemetry is opt-in; these cases model an install that opted in.
++  const effectiveSettings = optIn ? { telemetryEnabled: true, ...(settings ?? {}) } : (settings ?? {});
++  if (optIn || settings) fs.writeFileSync(path.join(userData, 'settings.json'), JSON.stringify(effectiveSettings));
+   if (state) fs.writeFileSync(path.join(userData, 'funnel_state.json'), JSON.stringify(state));
+   for (const k of ENV_KEYS) delete process.env[k];
+   Object.assign(process.env, env);
+diff --git a/electron/services/__tests__/FunnelTelemetry2026_10_01.test.mjs b/electron/services/__tests__/FunnelTelemetry2026_10_01.test.mjs
+index 6b229a6f..72a225da 100644
+--- a/electron/services/__tests__/FunnelTelemetry2026_10_01.test.mjs
++++ b/electron/services/__tests__/FunnelTelemetry2026_10_01.test.mjs
+@@ -31,9 +31,13 @@ const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+ const origFetch = globalThis.fetch;
+ 
+ /** Load a fresh FunnelTelemetry against a fresh user-data directory. */
+-function load({ packaged = true, settings, env = {}, state } = {}) {
++function load({ packaged = true, settings, env = {}, state, optIn = true } = {}) {
+   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'funnel-telemetry-'));
+-  if (settings) fs.writeFileSync(path.join(userData, 'settings.json'), JSON.stringify(settings));
++  // Remote funnel telemetry is opt-in. Most cases here exercise the pipeline, so
++  // they model an install that opted in; `optIn: false` models one that never
++  // touched the switch.
++  const effectiveSettings = optIn ? { telemetryEnabled: true, ...(settings ?? {}) } : (settings ?? {});
++  if (effectiveSettings) fs.writeFileSync(path.join(userData, 'settings.json'), JSON.stringify(effectiveSettings));
+   if (state) fs.writeFileSync(path.join(userData, 'funnel_state.json'), JSON.stringify(state));
+   for (const k of ENV_KEYS) delete process.env[k];
+   Object.assign(process.env, env);
+@@ -114,8 +118,8 @@ describe('FunnelTelemetry', { skip: HAVE_BUILD ? false : 'run `npm run build:ele
+     assert.equal(h.state(), null, 'not even the local state file is written');
+   });
+ 
+-  test('a packaged build is on, and reports to production', async () => {
+-    const h = load({ packaged: true });
++  test('a packaged build with telemetry opted in reports to production', async () => {
++    const h = load({ packaged: true, settings: { telemetryEnabled: true } });
+     assert.equal(h.ft.isEnabled(), true);
+     assert.equal(h.ft.track('trial_expired'), 'queued');
+     await h.ft.tick();
+@@ -124,6 +128,14 @@ describe('FunnelTelemetry', { skip: HAVE_BUILD ? false : 'run `npm run build:ele
+     assert.deepEqual(Object.keys(h.posts[0].headers), ['Content-Type', 'x-install-token'], 'no key and no trial token: this install has neither');
+   });
+ 
++  test('a packaged build WITHOUT the opt-in sends nothing (zero non-configured traffic)', async () => {
++    const h = load({ packaged: true, optIn: false });
++    assert.equal(h.ft.isEnabled(), false);
++    assert.equal(h.ft.track('trial_expired'), 'disabled');
++    await h.ft.tick();
++    assert.equal(h.posts.length, 0);
++  });
++
+   test('telemetry turned off in settings: off, in a packaged build too', async () => {
+     const h = load({ packaged: true, settings: { telemetryEnabled: false } });
+     assert.equal(h.ft.isEnabled(), false);
+diff --git a/electron/services/__tests__/RendererCrashAnswerRestore.test.mjs b/electron/services/__tests__/RendererCrashAnswerRestore.test.mjs
+new file mode 100644
+index 00000000..be7bc877
+--- /dev/null
++++ b/electron/services/__tests__/RendererCrashAnswerRestore.test.mjs
+@@ -0,0 +1,86 @@
++// Gate 4 (renderer crash): the answers that were on screen must come back
++// automatically. The cache lives in the MAIN process (the renderer is the thing
++// that crashed), is meeting-scoped and bounded, and the reloaded overlay pulls
++// it once on mount over IPC.
++import { test, describe } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import path from 'node:path';
++import { createRequire } from 'node:module';
++import { fileURLToPath } from 'node:url';
++
++const require = createRequire(import.meta.url);
++const HERE = path.dirname(fileURLToPath(import.meta.url));
++const ROOT = path.resolve(HERE, '../../..');
++const {
++  RestorableAnswerCache,
++  MAX_RESTORABLE_ANSWERS,
++  RESTORABLE_ANSWER_MAX_AGE_MS,
++} = require('../../../dist-electron/electron/services/restorableAnswers.js');
++
++describe('main-process answer cache', () => {
++  test('keeps answers in order, with their kind and question', () => {
++    const cache = new RestorableAnswerCache();
++    cache.record('suggested', 'first answer', 'q1', 1_000);
++    cache.record('manual', 'second answer', 'q2', 2_000);
++    assert.deepEqual(cache.snapshot(2_000), [
++      { kind: 'suggested', answer: 'first answer', question: 'q1', at: 1_000 },
++      { kind: 'manual', answer: 'second answer', question: 'q2', at: 2_000 },
++    ]);
++  });
++
++  test('is bounded and drops the oldest row', () => {
++    const cache = new RestorableAnswerCache(3);
++    for (let i = 0; i < 5; i++) cache.record('suggested', `a${i}`, '', i);
++    assert.deepEqual(cache.snapshot(5).map((r) => r.answer), ['a2', 'a3', 'a4']);
++    assert.equal(MAX_RESTORABLE_ANSWERS, 20);
++  });
++
++  test('a regenerated identical tail replaces, never duplicates', () => {
++    const cache = new RestorableAnswerCache();
++    cache.record('suggested', 'same', 'q', 1);
++    cache.record('suggested', 'same', 'q', 2);
++    assert.equal(cache.snapshot(2).length, 1);
++    assert.equal(cache.snapshot(2)[0].at, 2);
++  });
++
++  test('expired answers and blanks are not restored', () => {
++    const cache = new RestorableAnswerCache();
++    cache.record('suggested', 'old', 'q', 1_000);
++    cache.record('suggested', '', 'q', 2_000);
++    cache.record('suggested', '   ', 'q', 2_000);
++    assert.deepEqual(cache.snapshot(1_000 + RESTORABLE_ANSWER_MAX_AGE_MS + 1), []);
++  });
++
++  test('clear() empties it for the next meeting', () => {
++    const cache = new RestorableAnswerCache();
++    cache.record('suggested', 'x', 'q', 1);
++    cache.clear();
++    assert.deepEqual(cache.snapshot(1), []);
++  });
++});
++
++describe('wiring', () => {
++  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
++  const main = read('electron/main.ts');
++  const ipc = read('electron/ipcHandlers.ts');
++  const preload = read('electron/preload.ts');
++  const ui = read('src/components/NativelyInterface.tsx');
++
++  test('main records every finalized answer and clears at meeting start', () => {
++    assert.match(main, /recordRestorableAnswer\('suggested', answer, question\)/);
++    assert.match(main, /recordRestorableAnswer\('manual', answer, question\)/);
++    assert.match(main, /recordRestorableAnswer\('refined', answer, intent\)/);
++    assert.match(main, /private async startMeetingTransition\([\s\S]{0,900}clearRestorableAnswers\(\)/);
++  });
++
++  test('the snapshot is empty outside a running meeting', () => {
++    assert.match(main, /if \(!this\.isMeetingActive\) return \[\];/);
++  });
++
++  test('IPC + preload expose the pull, and the overlay calls it on mount', () => {
++    assert.match(ipc, /safeHandle\('get-restorable-answers'/);
++    assert.match(preload, /getRestorableAnswers: \(\) => ipcRenderer\.invoke\('get-restorable-answers'\)/);
++    assert.match(ui, /getRestorableAnswers\?\.\(\)/);
++  });
++});
+diff --git a/electron/services/__tests__/VisionStaticScreenGate.test.mjs b/electron/services/__tests__/VisionStaticScreenGate.test.mjs
+new file mode 100644
+index 00000000..e1e89704
+--- /dev/null
++++ b/electron/services/__tests__/VisionStaticScreenGate.test.mjs
+@@ -0,0 +1,101 @@
++// Gate 5: an unchanged screen must cost ZERO vision calls after the first
++// capture. The gate is real orientation-aware perceptual comparison (dHash +
++// block grid + mean luma), not a path/bytes cache: two different captures of
++// the same screen are the case that matters.
++import { test, describe, before, after } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import { createRequire } from 'node:module';
++import { fileURLToPath } from 'node:url';
++
++const require = createRequire(import.meta.url);
++const sharp = require('sharp');
++const HERE = path.dirname(fileURLToPath(import.meta.url));
++const ROOT = path.resolve(HERE, '../../..');
++const { CrossTurnFrameGate } = require('../../../dist-electron/electron/services/screen/FrameChangeGate.js');
++
++let dir;
++const PNG_OPTS = { compressionLevel: 1 };
++
++/** A screen-like frame: a light canvas with text-like dark stripes at `offset`. */
++async function makeFrame(name, { offset = 0, dark = false } = {}) {
++  const w = 320, h = 200;
++  const px = Buffer.alloc(w * h * 3, dark ? 20 : 245);
++  for (let y = 20; y < h - 20; y += 10) {
++    const x0 = 20 + ((y + offset) % 3) * 4;
++    for (let x = x0; x < w - 20; x++) {
++      const i = (y * w + x) * 3;
++      px[i] = dark ? 240 : 30;
++      px[i + 1] = dark ? 240 : 30;
++      px[i + 2] = dark ? 240 : 30;
++    }
++  }
++  const file = path.join(dir, name);
++  await sharp(px, { raw: { width: w, height: h, channels: 3 } }).png(PNG_OPTS).toFile(file);
++  return file;
++}
++
++before(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vision-gate-')); });
++after(() => { fs.rmSync(dir, { recursive: true, force: true }); });
++
++describe('cross-turn gate', () => {
++  test('20 captures of an unchanged screen send exactly ONE image', async () => {
++    const gate = new CrossTurnFrameGate();
++    const first = await makeFrame('a1.png');
++    const sends = [];
++    for (let i = 0; i < 20; i++) {
++      // A fresh file each time, like desktopCapturer writing a new capture.
++      const file = i === 0 ? first : await makeFrame(`a${i + 1}.png`);
++      sends.push(await gate.shouldSend('answer', file));
++    }
++    assert.equal(sends.filter(Boolean).length, 1, 'only the first unchanged capture reaches the model');
++    assert.equal(sends.filter((s) => !s).length, 19, 'the 19 unchanged captures are dropped');
++  });
++
++  test('a changed screen is sent', async () => {
++    const gate = new CrossTurnFrameGate();
++    assert.equal(await gate.shouldSend('answer', await makeFrame('b1.png')), true);
++    assert.equal(await gate.shouldSend('answer', await makeFrame('b2.png')), false);
++    assert.equal(await gate.shouldSend('answer', await makeFrame('b3.png', { offset: 40 })), true);
++  });
++
++  test('scopes are independent (the code-hint screen is not the answer screen)', async () => {
++    const gate = new CrossTurnFrameGate();
++    const file = await makeFrame('c1.png');
++    assert.equal(await gate.shouldSend('answer', file), true);
++    assert.equal(await gate.shouldSend('code-hint', file), true);
++    assert.equal(await gate.shouldSend('answer', file), false);
++  });
++
++  test('never drops on doubt: an unreadable path is sent', async () => {
++    const gate = new CrossTurnFrameGate();
++    assert.equal(await gate.shouldSend('answer', path.join(dir, 'missing.png')), true);
++    const junk = path.join(dir, 'junk.png');
++    fs.writeFileSync(junk, 'not an image');
++    assert.equal(await gate.shouldSend('answer', junk), true);
++  });
++
++  test('clear() lets the next meeting send its first capture', async () => {
++    const gate = new CrossTurnFrameGate();
++    const file = await makeFrame('d1.png');
++    assert.equal(await gate.shouldSend('answer', file), true);
++    assert.equal(await gate.shouldSend('answer', file), false);
++    gate.clear();
++    assert.equal(await gate.shouldSend('answer', file), true);
++  });
++});
++
++describe('wiring', () => {
++  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
++  test('the answer path drops unchanged captures before optimizing/uploading', () => {
++    const ipc = read('electron/ipcHandlers.ts');
++    assert.match(ipc, /paths = await dropDuplicateScreens\(paths, handlerLabel\);\s*\n\s*paths = await dropUnchangedScreens\(paths, handlerLabel\);/);
++    assert.match(ipc, /if \(paths\.length === 0\) return paths;/);
++  });
++
++  test('a meeting start clears the gate', () => {
++    assert.match(read('electron/main.ts'), /private async startMeetingTransition\([\s\S]{0,900}clearVisionSendGate\(\)/);
++  });
++});
+diff --git a/electron/services/restorableAnswers.ts b/electron/services/restorableAnswers.ts
+new file mode 100644
+index 00000000..376ee287
+--- /dev/null
++++ b/electron/services/restorableAnswers.ts
+@@ -0,0 +1,55 @@
++// Main-process memory of the answers that were actually shown, so a renderer
++// crash (render-process-gone) can be reloaded and rehydrated instead of coming
++// back as an empty overlay. The renderer is not trusted to remember: it is the
++// thing that crashed. Bounded and in-memory only (an answer is meeting-scoped,
++// not persisted history — that lives in the meeting journal/DB).
++
++export type RestorableAnswerKind = 'suggested' | 'manual' | 'refined';
++
++export interface RestorableAnswer {
++  kind: RestorableAnswerKind;
++  answer: string;
++  question: string;
++  /** Epoch ms, for the renderer's staleness label and the snapshot window. */
++  at: number;
++}
++
++export const MAX_RESTORABLE_ANSWERS = 20;
++export const RESTORABLE_ANSWER_MAX_AGE_MS = 30 * 60_000;
++
++export class RestorableAnswerCache {
++  private rows: RestorableAnswer[] = [];
++
++  constructor(
++    private readonly max = MAX_RESTORABLE_ANSWERS,
++    private readonly maxAgeMs = RESTORABLE_ANSWER_MAX_AGE_MS,
++  ) {}
++
++  record(kind: RestorableAnswerKind, answer: unknown, question: unknown, at = Date.now()): void {
++    if (typeof answer !== 'string' || answer.trim() === '') return;
++    const row: RestorableAnswer = {
++      kind,
++      answer,
++      question: typeof question === 'string' ? question : '',
++      at,
++    };
++    // A regeneration of the same turn replaces the identical tail instead of
++    // stacking duplicate rows into the restored overlay.
++    const tail = this.rows[this.rows.length - 1];
++    if (tail && tail.kind === kind && tail.answer === answer && tail.question === row.question) {
++      this.rows[this.rows.length - 1] = row;
++      return;
++    }
++    this.rows.push(row);
++    if (this.rows.length > this.max) this.rows.splice(0, this.rows.length - this.max);
++  }
++
++  snapshot(now = Date.now()): RestorableAnswer[] {
++    this.rows = this.rows.filter((row) => now - row.at <= this.maxAgeMs);
++    return this.rows.map((row) => ({ ...row }));
++  }
++
++  clear(): void {
++    this.rows = [];
++  }
++}
+diff --git a/electron/services/screen/FrameChangeGate.ts b/electron/services/screen/FrameChangeGate.ts
+index e229779d..a0f53f40 100644
+--- a/electron/services/screen/FrameChangeGate.ts
++++ b/electron/services/screen/FrameChangeGate.ts
+@@ -237,3 +237,60 @@ export async function collapseNearDuplicateFrames(
+     return everything();
+   }
+ }
++
++/**
++ * Cross-turn gate: is this capture the SAME screen the last one we sent for
++ * this scope showed? The tray collapse above can only drop duplicates WITHIN a
++ * request; a user (or a hotkey script) who presses capture every few seconds on
++ * a static screen still pays a vision call each time. This keeps one reference
++ * signature per scope (the answer, the code hint, ...) and says "send" only
++ * when that scope's screen really changed.
++ *
++ * SAFETY — never drops on doubt: an unreadable/undecodable frame, a first
++ * frame, or any error returns true. The reference is replaced only by a frame
++ * that was actually sent, so a dropped frame cannot move the baseline.
++ */
++export class CrossTurnFrameGate {
++  private readonly lastByScope = new Map<string, FrameSignature>();
++
++  constructor(private readonly maxScopes = 8) {}
++
++  /** True when this frame must reach the vision model. False = same screen as last send. */
++  async shouldSend(scope: string, imagePath: string, gate?: Partial<typeof DEFAULT_GATE>): Promise<boolean> {
++    let bytes: Buffer | null = null;
++    let fresh: FrameSignature | null = null;
++    try {
++      bytes = await readImageBytes(imagePath);
++      fresh = await computeFrameSignature(bytes);
++      const previous = this.lastByScope.get(scope) ?? null;
++      const decision = decideGate(previous, fresh, resolveGate(gate));
++      if (!decision.send) {
++        fresh.grid.fill(0);
++        return false;
++      }
++      if (previous) previous.grid.fill(0);
++      this.lastByScope.set(scope, fresh);
++      this.trim();
++      return true;
++    } catch {
++      fresh?.grid.fill(0);
++      return true;
++    } finally {
++      zeroBuffer(bytes);
++    }
++  }
++
++  clear(): void {
++    for (const sig of this.lastByScope.values()) sig.grid.fill(0);
++    this.lastByScope.clear();
++  }
++
++  private trim(): void {
++    while (this.lastByScope.size > this.maxScopes) {
++      const oldest = this.lastByScope.keys().next().value as string | undefined;
++      if (oldest === undefined) return;
++      this.lastByScope.get(oldest)?.grid.fill(0);
++      this.lastByScope.delete(oldest);
++    }
++  }
++}
+diff --git a/electron/services/screen/visionSendGate.ts b/electron/services/screen/visionSendGate.ts
+new file mode 100644
+index 00000000..c073d4ee
+--- /dev/null
++++ b/electron/services/screen/visionSendGate.ts
+@@ -0,0 +1,17 @@
++// The process-wide cross-turn vision gate. One instance so every answer path
++// shares the same "last screen sent" reference, and main can clear it at a
++// meeting start (a previous meeting's screen must not suppress the first
++// capture of the next one).
++
++import { CrossTurnFrameGate } from './FrameChangeGate';
++
++let gate: CrossTurnFrameGate | null = null;
++
++export function getVisionSendGate(): CrossTurnFrameGate {
++  if (!gate) gate = new CrossTurnFrameGate();
++  return gate;
++}
++
++export function clearVisionSendGate(): void {
++  gate?.clear();
++}
+diff --git a/electron/utils/__tests__/DisplayChangeRecovery.test.mjs b/electron/utils/__tests__/DisplayChangeRecovery.test.mjs
+new file mode 100644
+index 00000000..d02a407b
+--- /dev/null
++++ b/electron/utils/__tests__/DisplayChangeRecovery.test.mjs
+@@ -0,0 +1,71 @@
++// Gate 4 (display-refresh): a monitor change must put the overlay back on a
++// real display and keep the 3:2 launcher shape, and main must re-assert capture
++// exclusion + stealth after it. The bounds math is pure (same code on Windows
++// and macOS); the wiring pins prove both sides are actually called.
++import { test, describe } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import path from 'node:path';
++import { createRequire } from 'node:module';
++import { fileURLToPath } from 'node:url';
++
++const require = createRequire(import.meta.url);
++const HERE = path.dirname(fileURLToPath(import.meta.url));
++const ROOT = path.resolve(HERE, '../../..');
++const { intersectsArea, isWindowOnAnyDisplay, recoverBoundsForDisplayChange } =
++  require('../../../dist-electron/electron/utils/displayRecovery.js');
++
++const primary = { x: 0, y: 25, width: 1440, height: 850 };
++const secondary = { x: -1920, y: -1000, width: 1920, height: 950 };
++
++describe('bounds recovery', () => {
++  test('overlap is strict: a window parked exactly beside a display is off it', () => {
++    assert.equal(intersectsArea({ x: 0, y: 0, width: 100, height: 100 }, { x: 100, y: 0, width: 100, height: 100 }), false);
++    assert.equal(intersectsArea({ x: 99, y: 0, width: 100, height: 100 }, { x: 100, y: 0, width: 100, height: 100 }), true);
++  });
++
++  test('a window on a removed display is centered on the surviving one', () => {
++    const gone = { x: -1800, y: -900, width: 1200, height: 800 };
++    assert.equal(isWindowOnAnyDisplay(gone, [primary]), false);
++    assert.deepEqual(recoverBoundsForDisplayChange(gone, primary, false, { launcher: true }), {
++      x: 120, y: 50, width: 1200, height: 800,
++    });
++  });
++
++  test('a window still on a display keeps its position when it fits', () => {
++    const bounds = { x: 120, y: 50, width: 1200, height: 800 };
++    assert.equal(isWindowOnAnyDisplay(bounds, [primary, secondary]), true);
++    assert.deepEqual(recoverBoundsForDisplayChange(bounds, primary, true, { launcher: true }), bounds);
++  });
++
++  test('a shrunk work area clamps the window back inside it', () => {
++    const bounds = { x: 900, y: 700, width: 1000, height: 700 };
++    assert.deepEqual(recoverBoundsForDisplayChange(bounds, { x: 0, y: 0, width: 800, height: 600 }, true, { launcher: true }), {
++      x: 0, y: 67, width: 800, height: 533,
++    });
++  });
++
++  test('the overlay (non-launcher) keeps its 3:2-free size while clamped', () => {
++    const bounds = { x: 1400, y: 800, width: 900, height: 400 };
++    assert.deepEqual(recoverBoundsForDisplayChange(bounds, primary, true), {
++      x: 540, y: 475, width: 900, height: 400,
++    });
++  });
++});
++
++describe('wiring', () => {
++  const helper = fs.readFileSync(path.join(ROOT, 'electron/WindowHelper.ts'), 'utf8');
++  const main = fs.readFileSync(path.join(ROOT, 'electron/main.ts'), 'utf8');
++
++  test('WindowHelper recovers the launcher and the overlay group', () => {
++    assert.match(helper, /public recoverAfterDisplayChange\(\): void/);
++    assert.match(helper, /recoverBoundsForDisplayChange\(/);
++    assert.match(helper, /clampOverlayGroupIntoWorkArea\(\)/);
++  });
++
++  test('main debounces display-metrics-changed and re-asserts stealth', () => {
++    assert.match(main, /screen\.on\('display-metrics-changed', recoverOnDisplayMetricsChange\)/);
++    assert.match(main, /displayRecoveryTimer = setTimeout\([\s\S]{0,600}\}, 250\)/);
++    assert.match(main, /public recoverAfterDisplayChange\(\): void \{[\s\S]{0,600}reassertAllContentProtection\(\)[\s\S]{0,600}reassertUndetectableStealth\(\)/);
++  });
++});
+diff --git a/electron/utils/displayRecovery.ts b/electron/utils/displayRecovery.ts
+new file mode 100644
+index 00000000..cea497bb
+--- /dev/null
++++ b/electron/utils/displayRecovery.ts
+@@ -0,0 +1,32 @@
++// Display-change recovery: when a monitor is added, removed, rescaled or its
++// work area moves, every window the user can see must come back onto a real
++// display and keep the app's stealth flags. The bounds part is pure so both
++// platform branches are exercised by one test; the stealth re-assert stays in
++// main (it needs AppState).
++
++import type { Rectangle } from 'electron';
++import { shortcutRestoreBounds } from './shortcutRestore';
++
++/** Overlap test: touching edges do not count (a window parked exactly beside a display is off it). */
++export function intersectsArea(a: Rectangle, b: Rectangle): boolean {
++  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
++}
++
++export function isWindowOnAnyDisplay(bounds: Rectangle, workAreas: readonly Rectangle[]): boolean {
++  return workAreas.some((workArea) => intersectsArea(bounds, workArea));
++}
++
++/**
++ * The bounds to apply after a display change. A window still on a surviving
++ * display is clamped into that display's work area; a window whose display
++ * disappeared is centered on the display Electron matched to its old bounds.
++ * `options.launcher` keeps the 3:2 lock and minimum size.
++ */
++export function recoverBoundsForDisplayChange(
++  bounds: Rectangle,
++  workArea: Rectangle,
++  stillOnSomeDisplay: boolean,
++  options: { launcher?: boolean } = {},
++): Rectangle {
++  return shortcutRestoreBounds(bounds, workArea, !stillOnSomeDisplay, options);
++}
+diff --git a/eslint.config.mjs b/eslint.config.mjs
+new file mode 100644
+index 00000000..302f80cc
+--- /dev/null
++++ b/eslint.config.mjs
+@@ -0,0 +1,65 @@
++// ESLint flat config for the JavaScript that is NOT type-checked by tsc:
++// build/packaging scripts, Node test harnesses, benchmarks and src/lib .mjs
++// helpers. TypeScript sources are gated by `npm run typecheck:ts7` (strict),
++// so this config deliberately carries only syntax-level correctness rules —
++// they catch real bugs (duplicate keys, dead branches, bad typeof) without
++// re-litigating style across a 200k-line codebase.
++//
++// No parser plugins: ESLint 10's default parser handles the syntax these files
++// use, and the private premium submodule is not required.
++
++const rules = {
++  'no-dupe-args': 'error',
++  'no-dupe-class-members': 'error',
++  'no-dupe-else-if': 'error',
++  'no-dupe-keys': 'error',
++  'no-unreachable': 'error',
++  'no-fallthrough': 'error',
++  'no-cond-assign': 'error',
++  'no-self-assign': 'error',
++  'no-self-compare': 'error',
++  'no-constant-binary-expression': 'error',
++  'no-obj-calls': 'error',
++  'no-sparse-arrays': 'error',
++  'use-isnan': 'error',
++  'valid-typeof': 'error',
++  'no-unsafe-negation': 'error',
++  'no-unsafe-optional-chaining': 'error',
++  'no-async-promise-executor': 'error',
++  'no-compare-neg-zero': 'error',
++};
++
++export default [
++  {
++    linterOptions: { reportUnusedDisableDirectives: 'off' },
++  },
++  {
++    ignores: [
++      'node_modules/**',
++      'dist/**',
++      'dist-electron/**',
++      'graft/**',
++      'release/**',
++      'premium/**',
++      'natively-api/**',
++      'ml/**',
++      'assets/**',
++      'benchmarks/**/fixtures/**',
++    ],
++  },
++  {
++    files: ['**/*.mjs'],
++    languageOptions: { ecmaVersion: 'latest', sourceType: 'module' },
++    rules,
++  },
++  {
++    files: ['**/*.cjs', 'scripts/**/*.js', 'tests/**/*.js'],
++    languageOptions: { ecmaVersion: 'latest', sourceType: 'commonjs' },
++    rules,
++  },
++  {
++    files: ['electron/**/*.js', 'src/**/*.js'],
++    languageOptions: { ecmaVersion: 'latest', sourceType: 'module' },
++    rules,
++  },
++];
+diff --git a/package.json b/package.json
+index 3089077b..6876f78b 100644
+--- a/package.json
++++ b/package.json
+@@ -33,7 +33,7 @@
+     "dist": "npm run app:build",
+     "dist:signed": "npm run app:build:signed && node scripts/upload-release.mjs",
+     "build:native": "node scripts/build-native.js",
+-    "test": "cross-env NATIVELY_CORE_SMOKE=1 npm run build:electron && node scripts/run-with-env.mjs --default-tmpdir NATIVELY_TEST_USERDATA=natively-test-userdata --default-tmpdir CODEX_HOME=natively-test-codex-home --set ELECTRON_RUN_AS_NODE=1 -- electron --test \"electron/services/__tests__/**/*.test.mjs\" \"electron/services/extensions/__tests__/**/*.test.mjs\" \"electron/services/meeting/__tests__/**/*.test.mjs\" \"electron/db/__tests__/**/*.test.mjs\" \"premium/electron/autoAnswer/__tests__/**/*.test.mjs\" \"premium/electron/autoAnswer/training/__tests__/**/*.test.mjs\" \"electron/lib/__tests__/**/*.test.mjs\" \"electron/llm/__tests__/**/*.test.mjs\" \"electron/llm/codeVerification/__tests__/**/*.test.mjs\" \"electron/audio/__tests__/**/*.test.mjs\" \"electron/audio/whisper/__tests__/**/*.test.mjs\" \"electron/audio/whisper/nemotron/__tests__/**/*.test.mjs\" \"electron/audio/whisper/parakeet/__tests__/**/*.test.mjs\" \"electron/rag/__tests__/**/*.test.mjs\" \"electron/utils/__tests__/**/*.test.mjs\" \"electron/update/**/*.test.mjs\"",
++    "test": "cross-env NATIVELY_CORE_SMOKE=1 npm run build:electron && node scripts/run-tests.mjs",
+     "test:auto-answer": "npm run build:electron && node scripts/run-with-env.mjs --default-tmpdir NATIVELY_TEST_USERDATA=natively-auto-answer-test-userdata --default-tmpdir CODEX_HOME=natively-auto-answer-test-codex-home --set ELECTRON_RUN_AS_NODE=1 -- electron --test \"premium/electron/autoAnswer/__tests__/**/*.test.mjs\" \"premium/electron/autoAnswer/training/__tests__/**/*.test.mjs\"",
+     "test:auto-answer:judge": "npm run build:electron && node premium/electron/autoAnswer/__tests__/judgeEval.mjs",
+     "test:auto-answer:judge-gate": "npm run build:electron && node premium/electron/autoAnswer/__tests__/judgeEvalGate.mjs",
+@@ -139,7 +139,10 @@
+     "test:diagram:render": "electron tests/diagram/mermaid-render.check.mjs",
+     "test:diagram:card": "electron tests/diagram/diagram-card.check.mjs",
+     "test:diagram:overlay": "node tests/diagram/overlay-stream.check.mjs",
+-    "test:diagram:live": "npm run build:electron && cross-env RUN_DIAGRAM_LIVE=1 ELECTRON_RUN_AS_NODE=1 electron tests/diagram/live-deepseek.cjs && node tests/diagram/live-replay.check.mjs"
++    "test:diagram:live": "npm run build:electron && cross-env RUN_DIAGRAM_LIVE=1 ELECTRON_RUN_AS_NODE=1 electron tests/diagram/live-deepseek.cjs && node tests/diagram/live-replay.check.mjs",
++    "lint": "eslint scripts electron tests benchmarks src/lib --max-warnings=0",
++    "verify:gates": "npm run typecheck:ts7 && npm run typecheck:electron && npm run lint && npm test",
++    "verify:privacy": "node scripts/verify-privacy-gates.mjs --repo"
+   },
+   "build": {
+     "generateUpdatesFilesForAllChannels": true,
+diff --git a/scripts/bench-token-replay.mjs b/scripts/bench-token-replay.mjs
+index d79be701..db4fc35c 100644
+--- a/scripts/bench-token-replay.mjs
++++ b/scripts/bench-token-replay.mjs
+@@ -46,7 +46,7 @@ const KNOWN = [...SCENARIOS, ...TRAY_SCENARIOS];
+ const scenarios = String(args.scenarios || KNOWN.join(',')).split(',');
+ for (const s of scenarios) if (!KNOWN.includes(s)) { console.error(`unknown scenario ${s}; known: ${KNOWN.join(', ')}`); process.exit(2); }
+ const strategyNames = String(args.strategies || 'baseline,proposed,shipped').split(',');
+-for (const s of strategyNames) if (!['baseline', 'proposed', 'shipped', 'batch_dedupe'].includes(s)) { console.error(`unknown strategy ${s}`); process.exit(2); }
++for (const s of strategyNames) if (!['baseline', 'proposed', 'shipped', 'batch_dedupe', 'cross_turn'].includes(s)) { console.error(`unknown strategy ${s}`); process.exit(2); }
+ const gate = {
+   ...(args['min-blocks'] ? { minChangedBlocks: Number(args['min-blocks']) } : {}),
+   ...(args.dhash ? { dhashThreshold: Number(args.dhash) } : {}),
+@@ -85,12 +85,19 @@ const trayRows = result.rows.filter((r) => TRAY_SCENARIOS.includes(r.scenario));
+ const dupRows = sequentialRows.filter((r) => (r.scenario === 'static' || r.scenario === 'static_noise') && r.proposed);
+ const proposedRows = result.rows.filter((r) => r.proposed?.tokens);
+ const shippedRows = result.rows.filter((r) => r.shipped);
++const crossTurnRows = result.rows.filter((r) => r.cross_turn?.tokens);
+ const verdicts = {
+   ...(proposedRows.length ? {
+     a_dupReductionAtLeast70_proposedUpperBound: dupRows.length === 0 ? null : dupRows.every((r) => HEADLINE_PROVIDERS.every((p) => (r.delta.proposed?.tokenReductionPct[p] ?? 0) >= 70)),
+     b_imageTokenCeilingHeld: proposedRows.every((r) => Object.keys(PROVIDER_RULES).every((p) => r.proposed.maxImageTokens[p] <= profileCeiling(p, profile))),
+     c_localLatencyUnder1s: proposedRows.every((r) => r.proposed.latencyMs.totalLocal.p95 < 1000 && r.proposed.latencyMs.criticalPath.p95 < 1000),
+   } : {}),
++  ...(crossTurnRows.length ? {
++    h_crossTurnZeroVisionTokensOnUnchangedScreens: crossTurnRows
++      .filter((r) => r.scenario === 'static' || r.scenario === 'static_noise')
++      .every((r) => r.cross_turn.framesSent <= 1),
++    i_crossTurnNeverMissesARealChange: crossTurnRows.every((r) => r.cross_turn.missedReal === 0),
++  } : {}),
+   ...(shippedRows.length ? {
+     d_shippedNeverDropsADifferentScreen: shippedRows.every((r) => r.shipped.lostStates === 0 && r.shipped.newestAlwaysKept !== false),
+     e_trayDuplicatesAttachReductionAtLeast_Kminus1_over_K: (() => {
+diff --git a/scripts/e2e/lib/scorer.mjs b/scripts/e2e/lib/scorer.mjs
+index eccee3a9..5ce6123b 100644
+--- a/scripts/e2e/lib/scorer.mjs
++++ b/scripts/e2e/lib/scorer.mjs
+@@ -113,7 +113,6 @@ export function scoreQuestion(r, meta) {
+ 
+   // Salary (Q11): should give a range/number if meta has a band, else a reasonable deflect — never crash.
+   if (exp.salary) {
+-    out.checks.answered = out.checks.answered; // already set
+     if (meta.expectedSalaryBand) {
+       const nums = (meta.expectedSalaryBand.match(/[\d][\d,.]*/g) || []).map((n) => n.replace(/[.,]/g, ''));
+       out.checks.mentionsBand = nums.length ? mentionsAny(answer, nums) > 0 : true;
+diff --git a/scripts/run-tests.mjs b/scripts/run-tests.mjs
+new file mode 100644
+index 00000000..6c91ad9d
+--- /dev/null
++++ b/scripts/run-tests.mjs
+@@ -0,0 +1,116 @@
++#!/usr/bin/env node
++// Runs the Electron/main-process test suite.
++//
++// Why this exists: `npm test` used to pass the test globs straight to
++// `electron --test`, including premium/** globs. In a checkout without the
++// private premium submodule (fork PRs, this public repo) those files cannot
++// resolve their imports, so the suite always failed for reasons that are not in
++// this repository. The core suite is still a hard gate: every file that does
++// not reach into premium/ must pass.
++//
++// When the submodule IS present, every test file runs unchanged.
++//
++// Cross-platform: paths are discovered with fs.walk (no shell), chunks keep the
++// command line under the Windows limit, and the electron binary comes from
++// scripts/run-with-env.mjs.
++
++import { spawnSync } from 'node:child_process';
++import fs from 'node:fs';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++
++const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
++const TEST_DIRS = [
++  'electron/services/__tests__',
++  'electron/services/extensions/__tests__',
++  'electron/services/meeting/__tests__',
++  'electron/db/__tests__',
++  'electron/lib/__tests__',
++  'electron/llm/__tests__',
++  'electron/llm/codeVerification/__tests__',
++  'electron/audio/__tests__',
++  'electron/audio/whisper/__tests__',
++  'electron/audio/whisper/nemotron/__tests__',
++  'electron/audio/whisper/parakeet/__tests__',
++  'electron/rag/__tests__',
++  'electron/utils/__tests__',
++  'electron/update',
++  'premium/electron/autoAnswer/__tests__',
++  'premium/electron/autoAnswer/training/__tests__',
++];
++
++// The private submodule, not the local licenseVerifyPolicy dev shim.
++const PREMIUM_PRESENT =
++  fs.existsSync(path.join(root, 'premium/electron/knowledge/KnowledgeOrchestrator.ts')) ||
++  fs.existsSync(path.join(root, 'premium/electron/autoAnswer/index.ts'));
++
++function walk(dir, out) {
++  let entries;
++  try {
++    entries = fs.readdirSync(dir, { withFileTypes: true });
++  } catch {
++    return;
++  }
++  for (const entry of entries) {
++    const full = path.join(dir, entry.name);
++    if (entry.isDirectory()) walk(full, out);
++    else if (entry.name.endsWith('.test.mjs')) out.push(path.relative(root, full));
++  }
++}
++
++const files = [];
++for (const dir of TEST_DIRS) walk(path.join(root, dir), files);
++files.sort();
++
++const usesPremium = (file) => {
++  try {
++    return /(?:^|[./\\"\'`])premium[/\\]/.test(fs.readFileSync(path.join(root, file), 'utf8'));
++  } catch {
++    return false;
++  }
++};
++// These tests reach premium indirectly: they execute ipcHandlers/LicenseManager
++// paths that `require` the private submodule at runtime without naming it in the
++// test source (so the text filter above cannot see it). Without the submodule
++// they fail on a missing module, not on this repo's behavior.
++const RUNTIME_PREMIUM_ONLY = [
++  'electron/services/__tests__/FunnelIpc2026_10_01.test.mjs',
++  'electron/services/__tests__/RetrievalScaleLexical2026_09_19.test.mjs',
++  'electron/services/__tests__/TrialEndByokHonest2026_09_26.test.mjs',
++  'electron/services/__tests__/TrialEndsOnlyOnPurchaseOrByok2026_09_25.test.mjs',
++  'electron/services/__tests__/TrialSupersededByPurchase2026_09_26.test.mjs',
++];
++const skipped = PREMIUM_PRESENT
++  ? []
++  : files.filter((f) => usesPremium(f) || RUNTIME_PREMIUM_ONLY.includes(f));
++const selected = files.filter((f) => !skipped.includes(f));
++
++if (!PREMIUM_PRESENT) {
++  console.log(`[run-tests] private premium submodule absent — skipping ${skipped.length} premium-dependent test file(s); ${selected.length} core file(s) run.`);
++} else {
++  console.log(`[run-tests] ${selected.length} test file(s).`);
++}
++
++const CHUNK = 80;
++let failed = 0;
++for (let i = 0; i < selected.length; i += CHUNK) {
++  const chunk = selected.slice(i, i + CHUNK);
++  const result = spawnSync(
++    process.execPath,
++    [
++      'scripts/run-with-env.mjs',
++      '--default-tmpdir', 'NATIVELY_TEST_USERDATA=natively-test-userdata',
++      '--default-tmpdir', 'CODEX_HOME=natively-test-codex-home',
++      '--set', 'ELECTRON_RUN_AS_NODE=1',
++      '--', 'electron', '--test', ...chunk,
++    ],
++    { cwd: root, stdio: 'inherit' },
++  );
++  if (result.status !== 0) failed += 1;
++}
++
++if (failed) {
++  console.error(`[run-tests] ${failed} chunk(s) failed.`);
++  process.exit(1);
++}
++console.log('[run-tests] all selected tests passed.');
+diff --git a/scripts/verify-privacy-gates.mjs b/scripts/verify-privacy-gates.mjs
+new file mode 100644
+index 00000000..014f2993
+--- /dev/null
++++ b/scripts/verify-privacy-gates.mjs
+@@ -0,0 +1,136 @@
++#!/usr/bin/env node
++// Privacy gates (exit gate 2, evidence half):
++//   1. NO PLAINTEXT PROVIDER/LICENCE KEYS on disk. Every credential the app
++//      stores goes through safeStorage (Keychain/DPAPI) or the encrypted
++//      fallback file; a raw key in settings.json / the DB is a regression.
++//   2. NO REMOTE ANALYTICS PACKAGE. PostHog / Axiom / Sentry were removed;
++//      only the local JSONL TelemetryService and the opt-in funnel remain.
++//   3. The remote funnel is OPT-IN (a packaged install sends nothing unless
++//      `telemetryEnabled === true`), so a default install makes no traffic to a
++//      domain the user did not configure.
++//
++// Usage:  node scripts/verify-privacy-gates.mjs [--user-data <dir>] [--repo]
++//   --user-data  also scan that folder (default: the platform app-data folder)
++//   --repo       also scan tracked text files for committed keys
++//
++// Exit 0 = clean. Exit 1 = a finding. Never throws on an unreadable file.
++
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++
++const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
++const args = process.argv.slice(2);
++const argValue = (name) => {
++  const i = args.indexOf(name);
++  return i >= 0 ? args[i + 1] : undefined;
++};
++
++// High-confidence, provider-prefixed key shapes. Deliberately NOT a generic
++// "long random string" rule: install ids and encrypted blobs are not secrets.
++const KEY_PATTERNS = [
++  ['natively', /natively_sk_[A-Za-z0-9]{20,}/g],
++  ['openai', /sk-(?:proj-)?[A-Za-z0-9_-]{40,}/g],
++  ['anthropic', /sk-ant-[A-Za-z0-9_-]{20,}/g],
++  ['openrouter', /sk-or-v1-[A-Za-z0-9]{20,}/g],
++  ['google', /AIza[0-9A-Za-z_-]{35}/g],
++  ['groq', /gsk_[A-Za-z0-9]{30,}/g],
++  ['xai', /xai-[A-Za-z0-9]{20,}/g],
++  ['huggingface', /hf_[A-Za-z0-9]{30,}/g],
++  ['nvidia', /nvapi-[A-Za-z0-9_-]{20,}/g],
++];
++
++const findings = [];
++const note = (file, label, match) => {
++  findings.push(`${path.relative(ROOT, file) || file}: ${label} key ${match.slice(0, 8)}…`);
++};
++
++function scanBuffer(file, buf) {
++  const text = buf.toString('latin1');
++  for (const [label, re] of KEY_PATTERNS) {
++    re.lastIndex = 0;
++    const m = re.exec(text);
++    if (m) note(file, label, m[0]);
++  }
++}
++
++const MAX_BYTES = 64 * 1024 * 1024;
++function scanDir(dir, { skip = new Set() } = {}) {
++  let entries;
++  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
++  for (const entry of entries) {
++    const full = path.join(dir, entry.name);
++    if (skip.has(entry.name)) continue;
++    if (entry.isDirectory()) { scanDir(full, { skip }); continue; }
++    if (!entry.isFile()) continue;
++    let stat;
++    try { stat = fs.statSync(full); } catch { continue; }
++    if (stat.size > MAX_BYTES) continue;
++    try { scanBuffer(full, fs.readFileSync(full)); } catch { /* locked/permission: not a finding */ }
++  }
++}
++
++// ── 1. on-disk keys ─────────────────────────────────────────────────────────
++const explicit = argValue('--user-data');
++const defaultUserData =
++  process.platform === 'darwin'
++    ? path.join(os.homedir(), 'Library', 'Application Support', 'Natively')
++    : process.platform === 'win32'
++      ? path.join(process.env.APPDATA || os.homedir(), 'Natively')
++      : path.join(os.homedir(), '.config', 'Natively');
++const userData = explicit || (fs.existsSync(defaultUserData) ? defaultUserData : null);
++if (userData && fs.existsSync(userData)) {
++  scanDir(userData, { skip: new Set(['.git', 'node_modules', 'Cache', 'GPUCache', 'Code Cache']) });
++  console.log(`[privacy] scanned user data: ${userData}`);
++} else {
++  console.log('[privacy] no user-data folder to scan (pass --user-data <dir> to check one)');
++}
++
++// ── 2. committed keys in the repo's own text files ──────────────────────────
++if (args.includes('--repo')) {
++  const SKIP_DIRS = new Set(['node_modules', 'dist', 'dist-electron', '.git', 'graft', 'release', 'premium', 'ml']);
++  const EXT = new Set(['.ts', '.tsx', '.js', '.cjs', '.mjs', '.json', '.md', '.yml', '.yaml', '.env', '.txt']);
++  const walk = (dir) => {
++    let entries;
++    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
++    for (const entry of entries) {
++      if (SKIP_DIRS.has(entry.name)) continue;
++      // Test fixtures are synthetic keys the redaction tests must recognize.
++      if (entry.name === '__tests__' || entry.name === 'fixtures' || entry.name === 'tests') continue;
++      const full = path.join(dir, entry.name);
++      if (entry.isDirectory()) { walk(full); continue; }
++      if (!EXT.has(path.extname(entry.name)) && entry.name !== '.env.example') continue;
++      try { scanBuffer(full, fs.readFileSync(full)); } catch { /* unreadable */ }
++    }
++  };
++  walk(ROOT);
++  console.log('[privacy] scanned tracked source text');
++}
++
++// ── 3. no remote analytics SDKs ─────────────────────────────────────────────
++const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
++const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
++for (const banned of ['posthog-node', 'posthog-js', '@sentry/node', '@sentry/electron', '@sentry/browser', 'axiom']) {
++  if (deps[banned]) findings.push(`package.json: remote analytics dependency "${banned}" is back`);
++}
++
++// ── 4. remote funnel stays opt-in ───────────────────────────────────────────
++const funnel = fs.readFileSync(path.join(ROOT, 'electron/services/FunnelTelemetry.ts'), 'utf8');
++if (!/if \(setting !== true && !this\.devEndpoint\(\)\) return false;/.test(funnel)) {
++  findings.push('electron/services/FunnelTelemetry.ts: remote funnel is no longer opt-in (telemetryEnabled must be true)');
++}
++for (const source of ['electron/services/FunnelTelemetry.ts', 'electron/main.ts', 'electron/preload.ts']) {
++  const text = fs.readFileSync(path.join(ROOT, source), 'utf8');
++  if (/posthog|PostHog|@sentry|sentry\.io|axiom\.co/i.test(text)) {
++    findings.push(`${source}: third-party analytics sink still referenced`);
++  }
++}
++
++// ── report ──────────────────────────────────────────────────────────────────
++if (findings.length) {
++  console.error(`\n[privacy] FAIL — ${findings.length} finding(s):`);
++  for (const f of findings) console.error(`  - ${f}`);
++  process.exit(1);
++}
++console.log('[privacy] PASS — no plaintext keys, no remote analytics SDK, remote funnel opt-in.');
+diff --git a/src/components/NativelyInterface.tsx b/src/components/NativelyInterface.tsx
+index 9b488f06..915e07c4 100644
+--- a/src/components/NativelyInterface.tsx
++++ b/src/components/NativelyInterface.tsx
+@@ -1508,6 +1508,27 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
+   const [skillPickerIndex, setSkillPickerIndex] = useState(0);
+   const { shortcuts, isShortcutPressed, conflicts: shortcutConflicts, globalShortcutsEnabled } = useShortcuts();
+   const [messages, setMessages] = useState<Message[]>([]);
++  // Renderer-crash recovery (gate 4): main can survive a renderer crash and
++  // reload it, but the reloaded renderer starts with an empty chat. One pull on
++  // mount restores the answers that were on screen, from MAIN's cache — not from
++  // renderer memory, which is what crashed. No-op outside a running meeting.
++  const restoredAnswersPulledRef = useRef(false);
++  useEffect(() => {
++    if (restoredAnswersPulledRef.current) return;
++    restoredAnswersPulledRef.current = true;
++    let cancelled = false;
++    window.electronAPI?.getRestorableAnswers?.()
++      .then((rows) => {
++        if (cancelled || !rows?.length) return;
++        setMessages((prev) => prev.length > 0 ? prev : rows.map((row) => ({
++          id: genMessageId(),
++          role: 'system',
++          text: row.answer,
++        })));
++      })
++      .catch(() => { /* a crash-recovery pull must never break the renderer */ });
++    return () => { cancelled = true; };
++  }, []);
+   // Keep chat history visible once an answer lands until explicit clear / session reset.
+   const [answerPanelPinned, setAnswerPanelPinned] = useState(false);
+   const answerPanelPinnedRef = useRef(false);
+diff --git a/src/lib/__tests__/optionalIpcChainShortCircuit2026_08_22.test.mjs b/src/lib/__tests__/optionalIpcChainShortCircuit2026_08_22.test.mjs
+index 3261ec91..b62407fe 100644
+--- a/src/lib/__tests__/optionalIpcChainShortCircuit2026_08_22.test.mjs
++++ b/src/lib/__tests__/optionalIpcChainShortCircuit2026_08_22.test.mjs
+@@ -42,11 +42,13 @@ describe('optional-chain short-circuit semantics', () => {
+   test('BREAKING the chain into a temp variable DOES throw (the refactor to avoid)', () => {
+     assert.throws(() => {
+       const f = api?.missing;
++      // eslint-disable-next-line no-unsafe-optional-chaining -- this IS the broken shape the test asserts throws
+       (f?.()).then(() => {}).catch(() => {});
+     }, TypeError, 'this is the shape that would actually crash the settings tree');
+   });
+ 
+   test('a PRESENT method still resolves normally', async () => {
++    // eslint-disable-next-line no-unsafe-optional-chaining -- api is defined in this test; the shape is the thing under test
+     const r = await api?.present?.().then((v) => v.ok).catch(() => false);
+     assert.equal(r, true);
+   });
+diff --git a/src/lib/funnel/README.md b/src/lib/funnel/README.md
+index a8d92bc6..31759e73 100644
+--- a/src/lib/funnel/README.md
++++ b/src/lib/funnel/README.md
+@@ -68,7 +68,9 @@ Never recorded: IP address, email (reach it through `license_id`), key, model na
+ 
+ - Unpackaged builds (`npm run dev`, `dev:agent`). Set `NATIVELY_FUNNEL_ENDPOINT` to a server of
+   your own to exercise it in development; it never posts to production from a dev build.
+-- Settings › General › Advanced › Usage statistics turned off (`telemetryEnabled: false`). Nothing
++- The user has not opted in. Remote funnel telemetry defaults OFF
++  (`telemetryEnabled` must be `true`); Settings › General › Advanced › Usage
++  statistics off (`telemetryEnabled: false`) keeps it off. Nothing
+   is recorded, checkout links are not tagged, and anything already queued is discarded. On by default.
+ - Server: `FUNNEL_EVENTS_ENABLED=0` answers 503 and clients keep their events.
+ 
+diff --git a/src/types/electron.d.ts b/src/types/electron.d.ts
+index 094882c0..4123fd14 100644
+--- a/src/types/electron.d.ts
++++ b/src/types/electron.d.ts
+@@ -254,6 +254,7 @@ export interface ElectronAPI {
+   showOverlay: () => Promise<void>
+   hideOverlay: () => Promise<void>
+   getMeetingActive: () => Promise<boolean>
++  getRestorableAnswers?: () => Promise<Array<{ kind: 'suggested' | 'manual' | 'refined'; answer: string; question: string; at: number }>>
+   onMeetingStateChanged: (callback: (data: { isActive: boolean }) => void) => () => void
+   onWindowMaximizedChanged: (callback: (isMaximized: boolean) => void) => () => void
+   onEnsureExpanded: (callback: () => void) => () => void
+diff --git a/tests/capture/capture-exclusion.check.mjs b/tests/capture/capture-exclusion.check.mjs
+index ed6e60a1..06cd2cf2 100644
+--- a/tests/capture/capture-exclusion.check.mjs
++++ b/tests/capture/capture-exclusion.check.mjs
+@@ -54,6 +54,58 @@ export function countColour(bgra, [r, g, b], tol = 3) {
+   return n;
+ }
+ 
++/** The same count, restricted to one window's device-pixel rectangle. */
++export function countColourRect(bgra, bitmapWidth, rect, rgb, tol = 3) {
++  const area = Math.max(1, rect.width * rect.height);
++  let n = 0;
++  for (let y = Math.max(0, rect.y); y < Math.min(rect.y + rect.height, Math.floor(bgra.length / 4 / bitmapWidth)); y++) {
++    for (let x = Math.max(0, rect.x); x < Math.min(rect.x + rect.width, bitmapWidth); x++) {
++      const i = (y * bitmapWidth + x) * 4;
++      if (Math.abs(bgra[i] - rgb[2]) <= tol && Math.abs(bgra[i + 1] - rgb[1]) <= tol && Math.abs(bgra[i + 2] - rgb[0]) <= tol) n++;
++    }
++  }
++  return { count: n, fraction: n / area };
++}
++
++/** Which colour channel is strongest/weakest — colour management desaturates, it does not swap them. */
++export function colourOrder(rgb) {
++  const max = rgb.indexOf(Math.max(...rgb));
++  const min = rgb.indexOf(Math.min(...rgb));
++  return { max, min };
++}
++
++/**
++ * Count pixels in `rect` that keep the expected colour's channel ORDER and stay
++ * saturated. Display colour profiles (P3 panels, macOS colour management) move
++ * the captured RGB far from the requested RGB, so an exact match is blind on
++ * those displays while the tint survives.
++ */
++export function countTintRect(bgra, bitmapWidth, rect, rgb, minChroma = 40) {
++  const order = colourOrder(rgb);
++  const area = Math.max(1, rect.width * rect.height);
++  const height = Math.floor(bgra.length / 4 / bitmapWidth);
++  let n = 0;
++  for (let y = Math.max(0, rect.y); y < Math.min(rect.y + rect.height, height); y++) {
++    for (let x = Math.max(0, rect.x); x < Math.min(rect.x + rect.width, bitmapWidth); x++) {
++      const i = (y * bitmapWidth + x) * 4;
++      const r = bgra[i + 2], g = bgra[i + 1], b = bgra[i];
++      const hi = Math.max(r, g, b), lo = Math.min(r, g, b);
++      if (hi - lo < minChroma) continue;
++      const maxIdx = hi === r ? 0 : hi === g ? 1 : 2;
++      const minIdx = lo === r ? 0 : lo === g ? 1 : 2;
++      if (maxIdx === order.max && minIdx === order.min) n++;
++    }
++  }
++  return { count: n, fraction: n / area };
++}
++
++/** A window is visible if EITHER the exact colour or its colour-managed tint fills the rect. */
++export function windowPresence(bgra, bitmapWidth, rect, rgb) {
++  const exact = countColourRect(bgra, bitmapWidth, rect, rgb).fraction;
++  const tint = countTintRect(bgra, bitmapWidth, rect, rgb).fraction;
++  return Math.max(exact, tint);
++}
++
+ assert.equal(precheck('darwin', 'granted'), 'run');
+ assert.ok(precheck('darwin', 'denied').startsWith('skip:'));
+ assert.ok(precheck('darwin', 'not-determined').startsWith('skip:'));
+@@ -62,6 +114,12 @@ assert.equal(precheck('win32', 'denied'), 'run'); // Windows has no screen-permi
+ assert.ok(precheck('linux', 'granted').startsWith('skip:'));
+ assert.equal(countColour(Buffer.from([30, 20, 10, 255, 99, 99, 99, 255]), [10, 20, 30]), 1);
+ assert.equal(countColour(Buffer.from([31, 20, 10, 255]), [10, 20, 30], 0), 0);
++// Colour-managed display: [10,200,80] arrives as [91,197,95]. The tint still matches.
++const managed = Buffer.from([95, 197, 91, 255]);
++assert.equal(countColour(managed, [10, 200, 80]), 0); // exact match is blind
++assert.equal(countTintRect(managed, 1, { x: 0, y: 0, width: 1, height: 1 }, [10, 200, 80]).count, 1);
++assert.equal(countTintRect(Buffer.from([21, 21, 23, 255]), 1, { x: 0, y: 0, width: 1, height: 1 }, [10, 200, 80]).count, 0); // grey desktop
++assert.equal(windowPresence(managed, 1, { x: 0, y: 0, width: 1, height: 1 }, [10, 200, 80]), 1);
+ {
+   const seq = [0, 0, 0, 10, 20, 250]; // grey rejected, then a saturated colour accepted
+   let i = 0;
+@@ -139,18 +197,32 @@ async function run() {
+   const wa = display.workArea;
+   if (wa.width < 2 * WIN_W + 120 || wa.height < WIN_H + 120) return finish(2, 'INCONCLUSIVE: primary work area too small');
+   const scale = display.scaleFactor || 1;
+-  const expectedPx = WIN_W * WIN_H * scale * scale;
+-
+   const protectedRgb = uniqueColour();
+   let controlRgb = uniqueColour();
+-  while (controlRgb.every((v, i) => Math.abs(v - protectedRgb[i]) < 40)) controlRgb = uniqueColour();
++  // Different channel ORDER as well as different values: the tint fallback tells
++  // the two windows apart even when colour management moves both colours.
++  while (controlRgb.every((v, i) => Math.abs(v - protectedRgb[i]) < 40) ||
++         colourOrder(controlRgb).max === colourOrder(protectedRgb).max) controlRgb = uniqueColour();
+ 
+   const protectedWin = await makeWindow(protectedRgb, wa.x + 40, wa.y + 60, true);
+   const controlWin = await makeWindow(controlRgb, wa.x + 40 + WIN_W + 40, wa.y + 60, false);
++  const rectOf = (win) => {
++    const b = win.getBounds();
++    return {
++      x: Math.round((b.x - display.bounds.x) * scale),
++      y: Math.round((b.y - display.bounds.y) * scale),
++      width: Math.round(b.width * scale),
++      height: Math.round(b.height * scale),
++    };
++  };
+   const seen = async () => {
+     await sleep(SETTLE_MS);
+     const bmp = await capture(display);
+-    return { prot: countColour(bmp, protectedRgb) / expectedPx, ctrl: countColour(bmp, controlRgb) / expectedPx };
++    const width = Math.round(display.size.width * scale);
++    return {
++      prot: windowPresence(bmp, width, rectOf(protectedWin), protectedRgb),
++      ctrl: windowPresence(bmp, width, rectOf(controlWin), controlRgb),
++    };
+   };
+   const pct = (v) => `${(v * 100).toFixed(1)}%`;
+   const fail = [];
+diff --git a/tests/e2e-modes/_coding-channel-probe.mjs b/tests/e2e-modes/_coding-channel-probe.mjs
+index 28cbfca9..0373a409 100644
+--- a/tests/e2e-modes/_coding-channel-probe.mjs
++++ b/tests/e2e-modes/_coding-channel-probe.mjs
+@@ -68,7 +68,6 @@ const chat = (message, imagePaths) => page().evaluate(async ({ message, imagePat
+     // Fallback settle: resolve when tokens stop flowing for 4s.
+     let last = Date.now();
+     const iv = setInterval(() => {
+-      if (text.length) last = last; // updated below
+     }, 500);
+     const origLen = { v: 0 };
+     const settle = setInterval(() => {

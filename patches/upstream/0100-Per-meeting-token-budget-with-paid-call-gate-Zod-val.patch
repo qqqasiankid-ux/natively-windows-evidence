@@ -1,0 +1,573 @@
+From 14cbdc080b0df28af66c3c089e25ec91426e111c Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 00:26:17 -0500
+Subject: [PATCH 100/130] Per-meeting token budget with paid-call gate;
+ Zod-validated API key IPC; renderer budget bridge
+
+---
+ CHANGELOG.md                                  |  2 +
+ docs/audit/2026-12-03-gates-round1.md         | 18 ++++
+ electron/IntelligenceManager.ts               | 56 +++++++++++
+ .../__tests__/ModelChangedTargeting.test.mjs  |  2 +-
+ electron/ipcHandlers.ts                       | 16 ++-
+ electron/main.ts                              |  4 +
+ electron/preload.ts                           |  2 +
+ electron/services/SettingsManager.ts          |  2 +
+ .../__tests__/IpcSchemaValidation.test.mjs    |  7 +-
+ .../__tests__/SessionTokenBudget.test.mjs     | 99 +++++++++++++++++++
+ electron/services/sessionTokenBudget.ts       | 79 +++++++++++++++
+ electron/utils/ipcSchemas.ts                  |  3 +
+ src/types/electron.d.ts                       |  1 +
+ 13 files changed, 287 insertions(+), 4 deletions(-)
+ create mode 100644 electron/services/__tests__/SessionTokenBudget.test.mjs
+ create mode 100644 electron/services/sessionTokenBudget.ts
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 0406c94a..7f148128 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -4,6 +4,8 @@
+ 
+ ### Added
+ 
++- **Per-meeting AI budget** — `sessionTokenCap` (or `NATIVELY_SESSION_TOKEN_CAP`) caps the estimated tokens one meeting may spend. Once reached, automatic and manual AI calls are refused in the main process instead of billed. 0/unset keeps today's unlimited behavior; the ledger is readable over `get-session-budget`.
++- **Zod IPC validation** — `set-model`, `open-external` and `set-app-api-key` parse their renderer argument with shared schemas (bounded model id; https / macOS-settings URL only; bounded key with no control characters) before the main process uses it.
+ - **Vexl brand** — the app now presents as **Vexl** in the UI, Finder/Spotlight, the Windows shortcut, the DMG volume and the docs. The on-disk executable, bundle name and helper names stay the stealth aliases (`corespeechd` / `audiodg`) so a proctoring scanner sees a system daemon, not a product.
+ - **New icon** — a V mark on the app's navy gradient, generated on Apple's icon grid for the bundle, Dock tile, Windows `.ico` and every PNG (`node scripts/generate-brand-icons.mjs`).
+ - **Outbound-host gate** — `npm run verify:outbound` fails on any new hardcoded domain in the main process until it is reviewed and classified.
+diff --git a/docs/audit/2026-12-03-gates-round1.md b/docs/audit/2026-12-03-gates-round1.md
+index cc7e8179..1a9289b9 100644
+--- a/docs/audit/2026-12-03-gates-round1.md
++++ b/docs/audit/2026-12-03-gates-round1.md
+@@ -94,6 +94,24 @@ Taskbar/Dock/switcher absence is covered by automated tests
+ `UndetectableDockLeak*`) but **requires physical Windows + macOS verification**
+ (Spotlight/Alt-Tab/Dock/Mission Control/OBS).
+ 
++## Token efficiency — per-session cap
++
++[SessionTokenBudget](electron/services/sessionTokenBudget.ts) estimates tokens
++from characters (~4 chars/token, deterministic for every provider) and counts
++each finalized answer. `sessionTokenCap` / `NATIVELY_SESSION_TOKEN_CAP` (0 =
++unlimited) gates every paid entry point in `IntelligenceManager` — automatic
++answers, manual chat, code hint, brainstorm, recap, clarify, follow-ups and live
++helpers — and records refusals. A new meeting resets the ledger; `get-session-budget`
++exposes it. Coverage: `SessionTokenBudget` 10/10.
++
++## Security — IPC validation
++
++`electron/utils/ipcSchemas.ts` holds shared Zod schemas. `open-external` only
++accepts a bounded https / `x-apple.systempreferences` URL, `set-model` only a
++bounded model selector, and `set-app-api-key` only a bounded string (empty
++clears) with no control characters. `IpcSchemaValidation` covers valid/invalid
++inputs and pins all three call sites.
++
+ ## Gate 4 — display refresh and renderer crash
+ 
+ - `display-metrics-changed` is now bound (debounced 250 ms) to
+diff --git a/electron/IntelligenceManager.ts b/electron/IntelligenceManager.ts
+index b5aa9d4f..7b943517 100644
+--- a/electron/IntelligenceManager.ts
++++ b/electron/IntelligenceManager.ts
+@@ -14,6 +14,7 @@ import type { TurnIdentity } from './llm/turnIdentity';
+ import { IntelligenceEngine } from './IntelligenceEngine';
+ import { MeetingPersistence } from './MeetingPersistence';
+ import { ScreenContext } from './services/screen/ScreenContextService';
++import { SessionTokenBudget, type SessionBudgetSnapshot } from './services/sessionTokenBudget';
+ 
+ // Re-export types for backward compatibility
+ export type { TranscriptSegment, SuggestionTrigger, ContextItem } from './SessionTracker';
+@@ -31,8 +32,22 @@ export const GEMINI_FLASH_LITE_MODEL = "gemini-3.1-flash-lite";
+  * - IntelligenceEngine: LLM modes (assist, whatToSay, followUp, recap, clarify, manual, followUpQuestions)
+  * - MeetingPersistence: meeting stop/save/recovery
+  */
++/** Cap from NATIVELY_SESSION_TOKEN_CAP or the saved `sessionTokenCap`; 0 = unlimited. */
++function resolveSessionTokenCap(): number {
++    const env = Number(process.env.NATIVELY_SESSION_TOKEN_CAP);
++    if (Number.isFinite(env) && env > 0) return env;
++    try {
++        const value = Number(require('./services/SettingsManager').SettingsManager.getInstance().get('sessionTokenCap'));
++        if (Number.isFinite(value) && value > 0) return value;
++    } catch { /* settings unavailable in a unit harness */ }
++    return 0;
++}
++
+ export class IntelligenceManager extends EventEmitter {
+     private session: SessionTracker;
++    /** Lazy: reads settings once, then counts this meeting's estimated spend. */
++    private tokenBudget: SessionTokenBudget | null = null;
++    private budgetLogOnce = false;
+     private engine: IntelligenceEngine;
+     private persistence: MeetingPersistence;
+ 
+@@ -302,6 +317,37 @@ export class IntelligenceManager extends EventEmitter {
+         try { return this.session.getUsagePushedTotal(); } catch { return 0; }
+     }
+ 
++    private aiBudget(): SessionTokenBudget {
++        if (!this.tokenBudget) this.tokenBudget = new SessionTokenBudget(resolveSessionTokenCap());
++        return this.tokenBudget;
++    }
++
++    /** True when this call must be refused because the meeting's token cap is spent. */
++    private budgetBlocks(): boolean {
++        const budget = this.aiBudget();
++        if (!budget.exhausted) return false;
++        budget.recordRefusal();
++        if (!this.budgetLogOnce) {
++            this.budgetLogOnce = true;
++            console.warn(`[IntelligenceManager] session AI budget reached (${budget.snapshot().spentTokens}/${budget.snapshot().capTokens} est. tokens) — further AI calls are refused this meeting`);
++        }
++        return true;
++    }
++
++    /** Record an answer that was actually shown, for the per-session cap. */
++    noteAnswerSpend(question: unknown, answer: unknown, contextChars = 0): void {
++        try { this.aiBudget().recordAnswer(question, answer, contextChars); } catch { /* guard must never break an answer */ }
++    }
++
++    /** A new meeting starts with a fresh budget. */
++    resetSessionBudget(): void {
++        try { this.aiBudget().reset(); this.budgetLogOnce = false; } catch { /* non-fatal */ }
++    }
++
++    getSessionBudgetSnapshot(): SessionBudgetSnapshot {
++        return this.aiBudget().snapshot();
++    }
++
+     getSpeculativeSnapshot(): { questionId: string | null; text: string | null } {
+         return this.engine.getSpeculativeSnapshot();
+     }
+@@ -323,6 +369,7 @@ export class IntelligenceManager extends EventEmitter {
+         question: Parameters<IntelligenceEngine['runAutoAnswer']>[0],
+         options: { reuseSpeculative: boolean },
+     ): Promise<void> {
++        if (this.budgetBlocks()) return Promise.resolve();
+         return this.engine.runAutoAnswer(question, { ...options, context: this.getFormattedContext(120) });
+     }
+     /**
+@@ -349,27 +396,33 @@ export class IntelligenceManager extends EventEmitter {
+     }
+ 
+     async runWhatShouldISay(question?: string, confidence?: number, imagePaths?: string[], options?: { skipCooldown?: boolean; forceFresh?: boolean; screenContext?: ScreenContext; screenFromImage?: boolean; promptInstruction?: string; activeSkill?: { id: string; name: string; promptBlock: string }; domContext?: string; pressedAt?: number }): Promise<string | null> {
++        if (this.budgetBlocks()) return null;
+         return this.engine.runWhatShouldISay(question, confidence, imagePaths, options);
+     }
+ 
+     async runFollowUp(intent: string, userRequest?: string): Promise<string | null> {
++        if (this.budgetBlocks()) return null;
+         return this.engine.runFollowUp(intent, userRequest);
+     }
+ 
+     async runRecap(): Promise<string | null> {
++        if (this.budgetBlocks()) return null;
+         return this.engine.runRecap();
+     }
+ 
+     async runClarify(): Promise<string | null> {
++        if (this.budgetBlocks()) return null;
+         return this.engine.runClarify();
+     }
+ 
+     async runFollowUpQuestions(): Promise<string | null> {
++        if (this.budgetBlocks()) return null;
+         return this.engine.runFollowUpQuestions();
+     }
+ 
+     /** What did I miss?, Define, Sound smart (llm/liveHelpers.ts). */
+     async runLiveHelper(action: import('./llm/liveHelpers').LiveHelperAction, opts?: { sinceMs?: number }): Promise<string | null> {
++        if (this.budgetBlocks()) return null;
+         return this.engine.runLiveHelper(action, opts);
+     }
+ 
+@@ -388,10 +441,12 @@ export class IntelligenceManager extends EventEmitter {
+     }
+ 
+     async runManualAnswer(question: string): Promise<string | null> {
++        if (this.budgetBlocks()) return null;
+         return this.engine.runManualAnswer(question);
+     }
+ 
+     async runCodeHint(imagePaths?: string[], problemStatement?: string): Promise<string | null> {
++        if (this.budgetBlocks()) return null;
+         return this.engine.runCodeHint(imagePaths, problemStatement);
+     }
+ 
+@@ -408,6 +463,7 @@ export class IntelligenceManager extends EventEmitter {
+     }
+ 
+     async runBrainstorm(imagePaths?: string[], problemStatement?: string): Promise<string | null> {
++        if (this.budgetBlocks()) return null;
+         return this.engine.runBrainstorm(imagePaths, problemStatement);
+     }
+ 
+diff --git a/electron/audio/__tests__/ModelChangedTargeting.test.mjs b/electron/audio/__tests__/ModelChangedTargeting.test.mjs
+index 08a51614..01480f28 100644
+--- a/electron/audio/__tests__/ModelChangedTargeting.test.mjs
++++ b/electron/audio/__tests__/ModelChangedTargeting.test.mjs
+@@ -56,7 +56,7 @@ test('model-changed call sites use the targeted helper', () => {
+     // pasted key and decides whether a pack key is held beside the plan's key
+     // (2026-11-17), which put its model sync ~2,610 characters in, past the old
+     // 2,400-character window. The pin is unchanged.
+-    const region = extractRegion(ipcSource, needle, 2_800);
++    const region = extractRegion(ipcSource, needle, 3_400);
+     assert.ok(/appState\.sendModelChanged\s*\(/.test(region), `BUG: ${needle} must use targeted model-changed dispatch.`);
+     assert.ok(!/BrowserWindow\.getAllWindows\s*\(\s*\)[\s\S]*model-changed/.test(region), `BUG: ${needle} must not broadcast model-changed to every BrowserWindow.`);
+   }
+diff --git a/electron/ipcHandlers.ts b/electron/ipcHandlers.ts
+index e90945a2..e0ec7125 100644
+--- a/electron/ipcHandlers.ts
++++ b/electron/ipcHandlers.ts
+@@ -13,7 +13,7 @@ import { writeClipboardText } from './services/clipboardText';
+ import { startChatWebSearch } from './services/webSearch/chatWebSearch';
+ import { setOpenAtLogin, getOpenAtLogin } from './utils/windowsTaskbarPolicy';
+ import { normalizeMeetingSurface } from './utils/meetingSurface';
+-import { ExternalUrlSchema, ModelIdSchema, parseIpc } from './utils/ipcSchemas';
++import { ApiKeyInputSchema, ExternalUrlSchema, ModelIdSchema, parseIpc } from './utils/ipcSchemas';
+ import { openInNotepadBlockReason, resumeBlockReason } from './services/meeting/meetingResume';
+ import { micSettingsUri } from '../src/lib/micPermissionPolicy.mjs';
+ import { resolveMacScreenStatus } from '../src/lib/permissionAttentionPolicy.mjs';
+@@ -2399,6 +2399,11 @@ export function initializeIpcHandlers(appState: AppState): void {
+     return appState.getRestorableAnswers();
+   });
+ 
++  // Per-session AI budget (estimated tokens). 0 cap = unlimited.
++  safeHandle('get-session-budget', async () => {
++    try { return appState.getIntelligenceManager().getSessionBudgetSnapshot(); } catch { return null; }
++  });
++
+   safeHandle('reset-queues', async () => {
+     try {
+       appState.clearQueues();
+@@ -13304,7 +13309,14 @@ export function initializeIpcHandlers(appState: AppState): void {
+     return { apiKey };
+   };
+ 
+-  safeHandle('set-app-api-key', async (_, apiKey: string) => {
++  safeHandle('set-app-api-key', async (_, apiKeyRaw: unknown) => {
++    // Zod-validated IPC: the key is a bounded string ('' clears it), never a blob.
++    const parsedKey = parseIpc(ApiKeyInputSchema, apiKeyRaw);
++    if (parsedKey === null) {
++      console.warn('[IPC] set-app-api-key: invalid key payload refused');
++      return { success: false, error: 'invalid_api_key' };
++    }
++    let apiKey: string = parsedKey;
+     // Set when the server REFUSES the key, so the handler can report the real
+     // reason instead of the unconditional { success: true } it used to return
+     // even for a key that authenticates nowhere.
+diff --git a/electron/main.ts b/electron/main.ts
+index 97ffc95b..84669c42 100644
+--- a/electron/main.ts
++++ b/electron/main.ts
+@@ -8053,6 +8053,7 @@ export class AppState {
+     // screen. Both caches are meeting-scoped; clear them where the start
+     // actually runs (inside the lifecycle queue), not in the public wrapper.
+     this.clearRestorableAnswers();
++    try { this.getIntelligenceManager().resetSessionBudget(); } catch { /* budget is optional in a partial build */ }
+     try {
+       (require('./services/screen/visionSendGate') as typeof import('./services/screen/visionSendGate')).clearVisionSendGate();
+     } catch { /* gate is optional in a partial build */ }
+@@ -9135,6 +9136,7 @@ export class AppState {
+       // uses this stamp to drop or visibly label stale finals.
+       this.sendToWindow(win, 'intelligence-suggested-answer', { answer, question, confidence, generationId, sourceLabel: sourceLabel ?? 'General knowledge', emittedAt: Date.now(), ...(stopReason ? { stopReason } : {}) })
+       this.recordRestorableAnswer('suggested', answer, question);
++      this.getIntelligenceManager().noteAnswerSpend(question, answer);
+ 
+     })
+ 
+@@ -9199,6 +9201,7 @@ export class AppState {
+       const win = answerWindow()
+       this.sendToWindow(win, 'intelligence-refined-answer', { answer, intent })
+       this.recordRestorableAnswer('refined', answer, intent);
++      this.getIntelligenceManager().noteAnswerSpend(intent, answer);
+ 
+     })
+ 
+@@ -9278,6 +9281,7 @@ export class AppState {
+       const win = answerWindow()
+       this.sendToWindow(win, 'intelligence-manual-result', { answer, question })
+       this.recordRestorableAnswer('manual', answer, question);
++      this.getIntelligenceManager().noteAnswerSpend(question, answer);
+ 
+     })
+ 
+diff --git a/electron/preload.ts b/electron/preload.ts
+index 07e24c4f..a9b05062 100644
+--- a/electron/preload.ts
++++ b/electron/preload.ts
+@@ -935,6 +935,7 @@ interface ElectronAPI {
+   hideOverlay: () => Promise<void>;
+   getMeetingActive: () => Promise<boolean>;
+   getRestorableAnswers: () => Promise<Array<{ kind: 'suggested' | 'manual' | 'refined'; answer: string; question: string; at: number }>>;
++  getSessionBudget: () => Promise<{ capTokens: number; spentTokens: number; remainingTokens: number; exhausted: boolean; refusedCalls: number } | null>;
+   onMeetingStateChanged: (callback: (data: { isActive: boolean }) => void) => () => void;
+   onWindowMaximizedChanged: (callback: (isMaximized: boolean) => void) => () => void;
+   onEnsureExpanded: (callback: () => void) => () => void;
+@@ -1863,6 +1864,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
+   hideOverlay: () => ipcRenderer.invoke('hide-overlay'),
+   getMeetingActive: () => ipcRenderer.invoke('get-meeting-active'),
+   getRestorableAnswers: () => ipcRenderer.invoke('get-restorable-answers'),
++  getSessionBudget: () => ipcRenderer.invoke('get-session-budget'),
+   onMeetingStateChanged: (callback: (data: { isActive: boolean }) => void) => {
+     const subscription = (_: any, data: { isActive: boolean }) => callback(data);
+     ipcRenderer.on('meeting-state-changed', subscription);
+diff --git a/electron/services/SettingsManager.ts b/electron/services/SettingsManager.ts
+index b448d87e..920f3046 100644
+--- a/electron/services/SettingsManager.ts
++++ b/electron/services/SettingsManager.ts
+@@ -226,6 +226,8 @@ export interface AppSettings {
+      *  reads, like Granola's bio. At most 600 characters; empty = not used. Pro or
+      *  trial only (services/proAccess.ts); a free user's text is kept, not read. */
+     userBio?: string;
++    /** Estimated tokens one meeting may spend on AI; 0/undefined = unlimited. */
++    sessionTokenCap?: number;
+     // Phase 6 — TelemetryService toggle. Defaults to true (local-only JSONL).
+     // When false, no telemetry is written to disk and no sinks fire.
+     telemetryEnabled?: boolean;
+diff --git a/electron/services/__tests__/IpcSchemaValidation.test.mjs b/electron/services/__tests__/IpcSchemaValidation.test.mjs
+index 78754c5c..1cbde771 100644
+--- a/electron/services/__tests__/IpcSchemaValidation.test.mjs
++++ b/electron/services/__tests__/IpcSchemaValidation.test.mjs
+@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
+ 
+ const require = createRequire(import.meta.url);
+ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+-const { ExternalUrlSchema, ModelIdSchema, ApiKeySchema, parseIpc } =
++const { ExternalUrlSchema, ModelIdSchema, ApiKeySchema, ApiKeyInputSchema, parseIpc } =
+   require('../../../dist-electron/electron/utils/ipcSchemas.js');
+ 
+ describe('schemas', () => {
+@@ -33,6 +33,10 @@ describe('schemas', () => {
+     assert.equal(parseIpc(ApiKeySchema, 'natively_sk_abc123'), 'natively_sk_abc123');
+     assert.equal(parseIpc(ApiKeySchema, 'key\nwith-newline'), null);
+     assert.equal(parseIpc(ApiKeySchema, 'x'.repeat(4097)), null);
++    // The key box accepts '' (clear) and refuses control characters/blobs.
++    assert.equal(parseIpc(ApiKeyInputSchema, ''), '');
++    assert.equal(parseIpc(ApiKeyInputSchema, 'key\nwith-newline'), null);
++    assert.equal(parseIpc(ApiKeyInputSchema, { key: 'x' }), null);
+   });
+ });
+ 
+@@ -41,6 +45,7 @@ describe('wiring', () => {
+   test('set-model and open-external parse with the shared schemas', () => {
+     assert.match(ipc, /parseIpc\(ModelIdSchema, modelIdRaw\)/);
+     assert.match(ipc, /parseIpc\(ExternalUrlSchema, urlRaw\)/);
++    assert.match(ipc, /parseIpc\(ApiKeyInputSchema, apiKeyRaw\)/);
+     assert.match(ipc, /safeHandle\('open-external'[\s\S]{0,4000}shell\.openExternal\(tagged\.url\)/);
+   });
+ });
+diff --git a/electron/services/__tests__/SessionTokenBudget.test.mjs b/electron/services/__tests__/SessionTokenBudget.test.mjs
+new file mode 100644
+index 00000000..fbd669a7
+--- /dev/null
++++ b/electron/services/__tests__/SessionTokenBudget.test.mjs
+@@ -0,0 +1,99 @@
++// Section 4: configurable per-session token/spend cap. The guard lives in the
++// main process, so once a meeting's estimated spend reaches the cap, further
++// automatic and manual AI calls are refused instead of billed.
++import { test, describe } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import path from 'node:path';
++import { createRequire } from 'node:module';
++import { fileURLToPath } from 'node:url';
++
++const require = createRequire(import.meta.url);
++const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
++const { SessionTokenBudget, estimateTokensFromText, CHARS_PER_TOKEN } =
++  require('../../../dist-electron/electron/services/sessionTokenBudget.js');
++
++describe('session token budget', () => {
++  test('estimates from characters and treats blanks as zero', () => {
++    assert.equal(CHARS_PER_TOKEN, 4);
++    assert.equal(estimateTokensFromText('abcd'), 1);
++    assert.equal(estimateTokensFromText('a'.repeat(401)), 101);
++    assert.equal(estimateTokensFromText(''), 0);
++    assert.equal(estimateTokensFromText(null), 0);
++  });
++
++  test('unlimited by default: never exhausts, remaining is unbounded', () => {
++    const b = new SessionTokenBudget();
++    assert.equal(b.enabled, false);
++    b.recordAnswer('q'.repeat(4000), 'a'.repeat(4000));
++    assert.equal(b.exhausted, false);
++    assert.equal(b.remainingTokens(), Number.POSITIVE_INFINITY);
++    assert.equal(b.snapshot().remainingTokens, -1);
++  });
++
++  test('records estimated spend and exhausts at the cap', () => {
++    const b = new SessionTokenBudget(2_000);
++    b.recordAnswer('q'.repeat(4000), 'a'.repeat(4000), 0); // 2000 tokens
++    assert.equal(b.snapshot().spentTokens, 2_000);
++    assert.equal(b.exhausted, true);
++    assert.equal(b.snapshot().remainingTokens, 0);
++    b.recordRefusal();
++    assert.equal(b.snapshot().refusedCalls, 1);
++  });
++
++  test('remains under the cap while a call still fits', () => {
++    const b = new SessionTokenBudget(1_000);
++    b.recordAnswer('a'.repeat(2000), 'a'.repeat(2000)); // 1000
++    assert.equal(b.exhausted, true);
++    const c = new SessionTokenBudget(1_000);
++    c.recordAnswer('a'.repeat(1000), 'a'.repeat(1000)); // 500
++    assert.equal(c.exhausted, false);
++    assert.equal(c.snapshot().remainingTokens, 500);
++  });
++
++  test('context characters count toward the estimate', () => {
++    const b = new SessionTokenBudget(100);
++    b.recordAnswer('', '', 400); // 100 tokens of context
++    assert.equal(b.snapshot().spentTokens, 100);
++    assert.equal(b.exhausted, true);
++  });
++
++  test('controlled terms reset between meetings', () => {
++    const b = new SessionTokenBudget(100);
++    b.recordAnswer('a'.repeat(1000), '');
++    b.recordRefusal();
++    b.reset();
++    assert.deepEqual(b.snapshot(), { capTokens: 100, spentTokens: 0, remainingTokens: 100, exhausted: false, refusedCalls: 0 });
++  });
++
++  test('a nonsense cap falls back to unlimited', () => {
++    assert.equal(new SessionTokenBudget(-5).enabled, false);
++    assert.equal(new SessionTokenBudget(Number.NaN).enabled, false);
++  });
++});
++
++describe('wiring', () => {
++  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
++  const manager = read('electron/IntelligenceManager.ts');
++  const main = read('electron/main.ts');
++  const ipc = read('electron/ipcHandlers.ts');
++
++  test('every paid answer entry point consults the budget', () => {
++    for (const method of ['runAutoAnswer', 'runWhatShouldISay', 'runManualAnswer', 'runCodeHint', 'runBrainstorm', 'runFollowUp', 'runRecap', 'runClarify', 'runFollowUpQuestions', 'runLiveHelper']) {
++      const at = manager.indexOf(method);
++      assert.ok(at > 0, `${method} exists`);
++      const window = manager.slice(at, at + 900);
++      assert.match(window, /budgetBlocks\(\)/, `${method} must check the session budget`);
++    }
++  });
++
++  test('final answers record spend and a new meeting resets the budget', () => {
++    assert.equal((main.match(/noteAnswerSpend\(/g) || []).length, 3, 'suggested, refined and manual answers');
++    assert.match(main, /startMeetingTransition[\s\S]{0,700}resetSessionBudget\(\)/);
++  });
++
++  test('the ledger is readable over IPC', () => {
++    assert.match(ipc, /safeHandle\('get-session-budget'/);
++    assert.match(manager, /getSessionBudgetSnapshot\(\)/);
++  });
++});
+diff --git a/electron/services/sessionTokenBudget.ts b/electron/services/sessionTokenBudget.ts
+new file mode 100644
+index 00000000..8f87d487
+--- /dev/null
++++ b/electron/services/sessionTokenBudget.ts
+@@ -0,0 +1,79 @@
++// Per-session AI budget (token proxy).
++//
++// A meeting can generate an unbounded number of automatic answers, and every one
++// is a paid provider call. `sessionTokenCap` (or NATIVELY_SESSION_TOKEN_CAP)
++// caps the estimated tokens a single meeting may spend; once reached, further
++// automatic/manual AI calls are refused in the main process instead of billing.
++//
++// Token counts are ESTIMATED from characters (~4 chars/token) because not every
++// provider reports usage. That is the right trade-off for a spending guard: it
++// is deterministic, works for streaming and non-streaming providers alike, and
++// errs on the side of stopping earlier for CJK-heavy text.
++//
++// 0 / unset = unlimited (the pre-existing behaviour).
++
++export const CHARS_PER_TOKEN = 4;
++
++export interface SessionBudgetSnapshot {
++  /** 0 when unlimited. */
++  capTokens: number;
++  spentTokens: number;
++  remainingTokens: number;
++  exhausted: boolean;
++  refusedCalls: number;
++}
++
++export function estimateTokensFromText(text: unknown): number {
++  if (typeof text !== 'string' || text.length === 0) return 0;
++  return Math.ceil(text.length / CHARS_PER_TOKEN);
++}
++
++export class SessionTokenBudget {
++  private spent = 0;
++  private refused = 0;
++
++  constructor(private capTokens = 0) {
++    this.capTokens = Number.isFinite(capTokens) && capTokens > 0 ? Math.floor(capTokens) : 0;
++  }
++
++  get enabled(): boolean {
++    return this.capTokens > 0;
++  }
++
++  get exhausted(): boolean {
++    return this.enabled && this.spent >= this.capTokens;
++  }
++
++  remainingTokens(): number {
++    return this.enabled ? Math.max(0, this.capTokens - this.spent) : Number.POSITIVE_INFINITY;
++  }
++
++  /** Record the estimated cost of an answer that was actually produced. */
++  recordAnswer(question: unknown, answer: unknown, contextChars = 0): number {
++    const tokens = estimateTokensFromText(question)
++      + estimateTokensFromText(answer)
++      + Math.max(0, Math.ceil((Number(contextChars) || 0) / CHARS_PER_TOKEN));
++    this.spent += tokens;
++    return tokens;
++  }
++
++  /** Count a call refused because the budget was already exhausted. */
++  recordRefusal(): void {
++    this.refused += 1;
++  }
++
++  reset(): void {
++    this.spent = 0;
++    this.refused = 0;
++  }
++
++  snapshot(): SessionBudgetSnapshot {
++    return {
++      capTokens: this.capTokens,
++      spentTokens: this.spent,
++      remainingTokens: this.enabled ? Math.max(0, this.capTokens - this.spent) : -1,
++      exhausted: this.exhausted,
++      refusedCalls: this.refused,
++    };
++  }
++}
+diff --git a/electron/utils/ipcSchemas.ts b/electron/utils/ipcSchemas.ts
+index 69aac98b..084213cb 100644
+--- a/electron/utils/ipcSchemas.ts
++++ b/electron/utils/ipcSchemas.ts
+@@ -22,6 +22,9 @@ export const ModelIdSchema = z.string().min(1).max(256);
+ /** A pasted provider/licence key: bounded, no control characters. */
+ export const ApiKeySchema = z.string().min(1).max(4096).refine((s) => !/[\u0000-\u001f]/.test(s), 'control characters');
+ 
++/** The key box also accepts '' to clear the stored key. */
++export const ApiKeyInputSchema = z.string().max(4096).refine((s) => !/[\u0000-\u001f]/.test(s), 'control characters');
++
+ /** The free-form value of `set-model`'s companion setters; callers refine further. */
+ export const ShortStringSchema = z.string().max(512);
+ 
+diff --git a/src/types/electron.d.ts b/src/types/electron.d.ts
+index 4123fd14..4b4c6dba 100644
+--- a/src/types/electron.d.ts
++++ b/src/types/electron.d.ts
+@@ -255,6 +255,7 @@ export interface ElectronAPI {
+   hideOverlay: () => Promise<void>
+   getMeetingActive: () => Promise<boolean>
+   getRestorableAnswers?: () => Promise<Array<{ kind: 'suggested' | 'manual' | 'refined'; answer: string; question: string; at: number }>>
++  getSessionBudget?: () => Promise<{ capTokens: number; spentTokens: number; remainingTokens: number; exhausted: boolean; refusedCalls: number } | null>
+   onMeetingStateChanged: (callback: (data: { isActive: boolean }) => void) => () => void
+   onWindowMaximizedChanged: (callback: (isMaximized: boolean) => void) => () => void
+   onEnsureExpanded: (callback: () => void) => () => void

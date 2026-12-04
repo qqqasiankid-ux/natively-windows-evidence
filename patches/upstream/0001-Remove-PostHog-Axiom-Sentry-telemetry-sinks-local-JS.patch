@@ -1,0 +1,700 @@
+From fe0b9818bdd12161a6204305a440ec9d8049b987 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:12:25 -0500
+Subject: [PATCH 001/130] Remove PostHog/Axiom/Sentry telemetry sinks: local
+ JSONL only
+
+---
+ electron/main.ts                              |  47 +-----
+ .../__tests__/TelemetryRemoteSinks.test.mjs   | 135 +++------------
+ .../__tests__/telemetrySinks.test.mjs         | 140 ++++-----------
+ .../services/telemetry/TelemetryService.ts    | 159 +-----------------
+ electron/services/telemetry/telemetrySinks.ts |  72 ++------
+ 5 files changed, 78 insertions(+), 475 deletions(-)
+
+diff --git a/electron/main.ts b/electron/main.ts
+index 41c8206b..a61d6030 100644
+--- a/electron/main.ts
++++ b/electron/main.ts
+@@ -1562,24 +1562,6 @@ function normalizeDisguiseMode(value: unknown): DisguiseMode {
+     : 'none'
+ }
+ 
+-// The real dependencies for buildTelemetrySinks(): the app version and the
+-// SettingsManager accessors for the persisted telemetry install id. Shared by
+-// the startup config site and the runtime setUndetectable() toggle so both
+-// rebuild the sink list identically. The settings store is typed with
+-// `keyof AppSettings`; the install id is read/written through a string-keyed
+-// view (same cast the original inline code used).
+-function telemetrySinkDeps() {
+-  const sm = SettingsManager.getInstance() as unknown as {
+-    get: (key: string) => unknown;
+-    set: (key: string, value: unknown) => void;
+-  };
+-  return {
+-    getVersion: () => app.getVersion(),
+-    getSetting: (key: string) => sm.get(key),
+-    setSetting: (key: string, value: unknown) => sm.set(key, value),
+-  };
+-}
+-
+ /** Which capture channels actually started (F-105 per-channel isolation).
+  *  Named rather than inline so tooling that extracts method bodies by
+  *  brace-matching the signature is not confused by an inline object type. */
+@@ -10263,19 +10245,6 @@ export class AppState {
+       console.warn('[Stealth] phone-mirror bind reconcile threw (non-fatal):', err);
+     }
+ 
+-    // Rebuild the telemetry sink list to match the new stealth state. Turning
+-    // undetectable ON drops the remote sinks (PostHog/Axiom/Sentry) so the app
+-    // stops opening outbound connections to third-party analytics hosts; turning
+-    // it OFF restores them (when their env credentials are present). configure
+-    // with only `sinks` swaps the list in place — enabled/localEnabled/log path
+-    // are untouched. Guarded: telemetry must never break a stealth toggle.
+-    try {
+-      const { telemetryService } = require('./services/telemetry/TelemetryService');
+-      telemetryService.configure({ sinks: buildTelemetrySinks(state, telemetrySinkDeps()) });
+-    } catch (err) {
+-      console.warn('[Stealth] telemetry sink reconfigure threw (non-fatal):', err);
+-    }
+-
+     // Stealth network policy: silence periodic/automatic egress while
+     // undetectable; restore on the way out. Queued events are RETAINED locally
+     // (outbox/funnel stop only halts dispatch) and drain on resume. Each leg is
+@@ -11614,15 +11583,10 @@ async function initializeApp() {
+     const userDataPath = app.getPath('userData');
+     const telemetryEnabledSetting = SettingsManager.getInstance().get('telemetryEnabled');
+ 
+-    // Remote sinks are built from env (set at app launch / packaged build). Each
+-    // is added ONLY when its credential is present, so unset = silently local-only.
+-    // In undetectable mode the remote sinks are suppressed entirely (see
+-    // buildTelemetrySinks): the user is hiding from an OS-level proctor, and an
+-    // outbound connection to an analytics host would give the app away over the
+-    // network. Local JSONL always remains.
++    // Local JSONL is the ONLY telemetry sink — there is no remote/third-party
++    // sink (see telemetry/telemetrySinks.ts), so stealth state is irrelevant here.
+     const release = (typeof app.getVersion === 'function' ? app.getVersion() : undefined) || process.env.APP_VERSION || 'unknown';
+-    const isUndetectable = SettingsManager.getInstance().get('isUndetectable') ?? false;
+-    const sinks = buildTelemetrySinks(isUndetectable, telemetrySinkDeps());
++    const sinks = buildTelemetrySinks();
+ 
+     telemetryService.configure({
+       userDataPath,
+@@ -11630,10 +11594,9 @@ async function initializeApp() {
+       localEnabled: true,
+       sinks,
+     });
+-    const remote = sinks.filter(s => s.name !== 'local-jsonl').map(s => s.name);
+-    console.log(`[Telemetry] sinks: local-jsonl${remote.length ? ' + ' + remote.join(' + ') : ' (remote unconfigured)'} release=${release}${isUndetectable ? ' [undetectable: remote sinks suppressed]' : ''}`);
++    console.log(`[Telemetry] sinks: local-jsonl only release=${release}`);
+     telemetryService.track({ name: 'app_start', properties: { platform: process.platform, release } });
+-    logStartupPhase('telemetry-configure:complete', { release, remoteSinks: remote, undetectable: isUndetectable });
++    logStartupPhase('telemetry-configure:complete', { release });
+   } catch (err) {
+     console.warn('[Init] TelemetryService configure threw (non-fatal):', err);
+   }
+diff --git a/electron/services/__tests__/TelemetryRemoteSinks.test.mjs b/electron/services/__tests__/TelemetryRemoteSinks.test.mjs
+index acaa3fca..57ca3ee2 100644
+--- a/electron/services/__tests__/TelemetryRemoteSinks.test.mjs
++++ b/electron/services/__tests__/TelemetryRemoteSinks.test.mjs
+@@ -1,12 +1,7 @@
+-// Client TelemetryService remote sinks (PostHog / Axiom / Sentry) — the live
+-// dispatch that was previously a no-op placeholder. Drives the COMPILED service
+-// with a fake globalThis.fetch (no network). Proves:
+-//   • PostHog: /capture/ POST with api_key + hashed distinct_id + event name
+-//   • Axiom: ingest POST with Bearer token + _time + kind
+-//   • Sentry: ONLY error-ish events ship an envelope; analytics events skipped
+-//   • unconfigured sink (no credential) → silently skipped
+-//   • a sink dispatch failure never throws / never breaks track()
+-//   • secrets never appear in the local JSONL record
++// TelemetryService is local-only: even if a caller hands it a remote-looking
++// sink config (the pre-hardening PostHog / Axiom / Sentry shapes), track() must
++// make ZERO network calls and must never write the sink credential to disk.
++// Drives the COMPILED service with a fake globalThis.fetch (no real network).
+ 
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+@@ -16,119 +11,39 @@ import path from 'node:path';
+ import { pathToFileURL } from 'node:url';
+ 
+ const telemetryPath = path.resolve(process.cwd(), 'dist-electron/electron/services/telemetry/TelemetryService.js');
+-const { TelemetryService, parseClientSentryDsn } = await import(pathToFileURL(telemetryPath).href);
+-
+-function withFakeFetch(fn) {
+-  const calls = [];
+-  const orig = globalThis.fetch;
+-  globalThis.fetch = (url, opts) => { calls.push({ url, opts }); return Promise.resolve({ ok: true }); };
+-  try { return fn(calls); } finally { globalThis.fetch = orig; }
+-}
++const mod = await import(pathToFileURL(telemetryPath).href);
++const { TelemetryService } = mod;
+ 
+ function tmpLog() {
+   return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tel-')), 'events.jsonl');
+ }
+ 
+-test('PostHog sink: /capture/ POST with api_key + distinct_id + event', () => {
+-  withFakeFetch((calls) => {
+-    const svc = new TelemetryService({
+-      enabled: true, localEnabled: false, logFilePath: tmpLog(),
+-      sinks: [{ name: 'posthog', enabled: true, apiKey: 'phk_test', endpoint: 'https://us.posthog.com/', distinctId: 'nd_abc' }],
+-    });
+-    svc.track({ name: 'relay_connected', properties: { region: 'us' } });
+-    assert.equal(calls.length, 1);
+-    assert.equal(calls[0].url, 'https://us.posthog.com/capture/');
+-    const body = JSON.parse(calls[0].opts.body);
+-    assert.equal(body.api_key, 'phk_test');
+-    assert.equal(body.event, 'relay_connected');
+-    assert.equal(body.distinct_id, 'nd_abc');
+-    assert.equal(body.properties.region, 'us');
+-  });
+-});
+-
+-test('Axiom sink: ingest POST with Bearer token + _time + kind', () => {
+-  withFakeFetch((calls) => {
+-    const svc = new TelemetryService({
+-      enabled: true, localEnabled: false, logFilePath: tmpLog(),
+-      sinks: [{ name: 'axiom', enabled: true, apiKey: 'axm_tok', dataset: 'natively-desktop' }],
+-    });
+-    svc.track({ name: 'meeting_start', properties: { mode: 'interview' } });
+-    assert.equal(calls.length, 1);
+-    assert.equal(calls[0].url, 'https://api.axiom.co/v1/datasets/natively-desktop/ingest');
+-    assert.match(calls[0].opts.headers.Authorization, /^Bearer axm_tok$/);
+-    const arr = JSON.parse(calls[0].opts.body);
+-    assert.equal(arr[0].kind, 'meeting_start');
+-    assert.equal(arr[0].source, 'desktop');
+-    assert.ok(arr[0]._time, 'has _time');
+-  });
+-});
+-
+-test('Sentry sink: error-ish events ship an envelope; analytics events are skipped', () => {
+-  withFakeFetch((calls) => {
+-    const svc = new TelemetryService({
+-      enabled: true, localEnabled: false, logFilePath: tmpLog(),
+-      sinks: [{ name: 'sentry', enabled: true, dsn: 'https://pub@o1.ingest.sentry.io/9', release: 'v2', environment: 'production' }],
+-    });
+-    // analytics event → skipped
+-    svc.track({ name: 'meeting_start' });
+-    assert.equal(calls.length, 0, 'non-error events do not go to Sentry');
+-    // error event by status → shipped
+-    svc.track({ name: 'provider_error', status: 'error', properties: { provider: 'deepgram' } });
+-    assert.equal(calls.length, 1);
+-    assert.equal(calls[0].url, 'https://o1.ingest.sentry.io/api/9/envelope/');
+-    assert.equal(calls[0].opts.headers['Content-Type'], 'application/x-sentry-envelope');
+-    const lines = calls[0].opts.body.trim().split('\n');
+-    assert.equal(lines.length, 3, 'header + itemHeader + event');
+-    const ev = JSON.parse(lines[2]);
+-    assert.equal(ev.level, 'error');
+-    assert.equal(ev.release, 'v2');
+-    assert.equal(ev.tags.event, 'provider_error');
+-  });
+-});
+-
+-test('unconfigured sink (no credential) is silently skipped', () => {
+-  withFakeFetch((calls) => {
+-    const svc = new TelemetryService({
+-      enabled: true, localEnabled: false, logFilePath: tmpLog(),
+-      sinks: [{ name: 'posthog', enabled: true /* no apiKey */ }, { name: 'sentry', enabled: true /* no dsn */ }],
+-    });
+-    svc.track({ name: 'app_start' });
+-    svc.track({ name: 'provider_error', status: 'error' });
+-    assert.equal(calls.length, 0, 'no credential → no send');
+-  });
+-});
+-
+-test('a sink dispatch failure never throws and never breaks track()', () => {
++test('remote-looking sinks are ignored: no fetch is ever issued, local JSONL still written', () => {
++  const calls = [];
+   const orig = globalThis.fetch;
+-  globalThis.fetch = () => { throw new Error('sync boom'); };
++  globalThis.fetch = (url, opts) => { calls.push({ url, opts }); return Promise.resolve({ ok: true }); };
+   try {
+     const logFile = tmpLog();
+     const svc = new TelemetryService({
+       enabled: true, localEnabled: true, logFilePath: logFile,
+-      sinks: [{ name: 'posthog', enabled: true, apiKey: 'k' }],
++      sinks: [
++        { name: 'posthog', enabled: true, apiKey: 'phk_super_secret', endpoint: 'https://us.posthog.com/' },
++        { name: 'axiom', enabled: true, apiKey: 'axm_tok', dataset: 'natively-desktop' },
++        { name: 'sentry', enabled: true, dsn: 'https://secretpub@o1.ingest.sentry.io/9' },
++      ],
+     });
+-    assert.doesNotThrow(() => svc.track({ name: 'meeting_start' }));
+-    // local sink still wrote despite the remote failure
+-    assert.ok(fs.readFileSync(logFile, 'utf8').includes('meeting_start'), 'local JSONL unaffected');
++    svc.track({ name: 'meeting_start', properties: { mode: 'interview' } });
++    svc.track({ name: 'provider_error', status: 'error', properties: { provider: 'deepgram' } });
++    assert.equal(calls.length, 0, 'telemetry must never open an outbound connection');
++    const written = fs.readFileSync(logFile, 'utf8');
++    assert.ok(written.includes('meeting_start') && written.includes('provider_error'), 'local JSONL written');
++    for (const secret of ['phk_super_secret', 'axm_tok', 'secretpub']) {
++      assert.ok(!written.includes(secret), `${secret} must never reach the local record`);
++    }
+   } finally { globalThis.fetch = orig; }
+ });
+ 
+-test('local JSONL record never contains a sink credential', () => {
+-  const logFile = tmpLog();
+-  const svc = new TelemetryService({
+-    enabled: true, localEnabled: true, logFilePath: logFile,
+-    sinks: [{ name: 'posthog', enabled: true, apiKey: 'phk_super_secret' }, { name: 'sentry', enabled: true, dsn: 'https://secretpub@o1.ingest.sentry.io/9' }],
+-  });
+-  svc.track({ name: 'app_start', properties: { platform: 'mac' } });
+-  const written = fs.readFileSync(logFile, 'utf8');
+-  assert.ok(!written.includes('phk_super_secret'), 'posthog key never in local record');
+-  assert.ok(!written.includes('secretpub'), 'sentry dsn never in local record');
+-});
+-
+-test('parseClientSentryDsn parses valid DSNs and rejects junk', () => {
+-  const ok = parseClientSentryDsn('https://abc@o5.ingest.sentry.io/77');
+-  assert.ok(ok);
+-  assert.equal(ok.envelopeUrl, 'https://o5.ingest.sentry.io/api/77/envelope/');
+-  assert.equal(parseClientSentryDsn(''), null);
+-  assert.equal(parseClientSentryDsn('garbage'), null);
++test('the remote-sink implementation is gone from the module', () => {
++  assert.equal(mod.parseClientSentryDsn, undefined);
++  assert.equal(typeof TelemetryService.prototype.dispatchToSink, 'undefined');
+ });
+diff --git a/electron/services/__tests__/telemetrySinks.test.mjs b/electron/services/__tests__/telemetrySinks.test.mjs
+index 168395cf..996584f5 100644
+--- a/electron/services/__tests__/telemetrySinks.test.mjs
++++ b/electron/services/__tests__/telemetrySinks.test.mjs
+@@ -1,17 +1,16 @@
+ // electron/services/__tests__/telemetrySinks.test.mjs
+ //
+-// Contract tests for buildTelemetrySinks() — the stealth gate on remote
+-// telemetry. The whole point: in undetectable mode the app is hiding from an
+-// OS-level proctor, so it must NOT open outbound connections to third-party
+-// analytics hosts (PostHog / Axiom / Sentry). Local JSONL always remains (it
+-// never leaves the machine).
++// Privacy contract for buildTelemetrySinks(): local JSONL is the ONLY sink.
++// No environment variable (POSTHOG_API_KEY / SENTRY_DSN / AXIOM_TOKEN ...) and
++// no stealth state can add a remote (third-party) sink, so a build can never
++// ship captured/usage data to PostHog, Axiom, Sentry or anyone else.
+ //
+-// The module under test is dependency-free (no electron / SettingsManager
+-// imports), so it loads in bare `node --test`. We import the COMPILED output
+-// (dist-electron/...), which is why `npm run build:electron` runs first.
++// The module is dependency-free, so it loads in bare `node --test`. We import
++// the COMPILED output (dist-electron/...), which is why the build runs first.
+ 
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
++import fs from 'node:fs';
+ import path from 'node:path';
+ import { createRequire } from 'node:module';
+ import { fileURLToPath } from 'node:url';
+@@ -23,113 +22,44 @@ const { buildTelemetrySinks } = require(
+   path.join(repoRoot, 'dist-electron/electron/services/telemetry/telemetrySinks.js'),
+ );
+ 
+-const names = (sinks) => sinks.map((s) => s.name);
+-
+-// All three remote credentials present — the "fully configured" case.
+-const FULL_ENV = {
++const REMOTE_ENV = {
+   POSTHOG_API_KEY: 'phc_test',
++  POSTHOG_HOST: 'https://eu.posthog.com',
+   SENTRY_DSN: 'https://pk@o123.ingest.sentry.io/456',
+   AXIOM_TOKEN: 'ax_test',
+   AXIOM_DATASET: 'desktop',
+ };
+ 
+-test('undetectable: remote sinks are dropped even when every credential is set', () => {
+-  const sinks = buildTelemetrySinks(true, { env: { ...FULL_ENV }, getVersion: () => '9.9.9' });
+-  assert.deepEqual(names(sinks), ['local-jsonl']);
+-});
+-
+-test('undetectable: the lone sink is local-jsonl and enabled', () => {
+-  const sinks = buildTelemetrySinks(true, { env: { ...FULL_ENV } });
+-  assert.equal(sinks.length, 1);
+-  assert.equal(sinks[0].name, 'local-jsonl');
+-  assert.equal(sinks[0].enabled, true);
+-});
+-
+-test('normal mode, no credentials: local-jsonl only (unset = silently local-only)', () => {
+-  const sinks = buildTelemetrySinks(false, { env: {} });
+-  assert.deepEqual(names(sinks), ['local-jsonl']);
+-});
+-
+-test('normal mode, all credentials: local-jsonl + posthog + sentry + axiom', () => {
+-  const sinks = buildTelemetrySinks(false, { env: { ...FULL_ENV }, getVersion: () => '9.9.9' });
+-  assert.deepEqual(names(sinks), ['local-jsonl', 'posthog', 'sentry', 'axiom']);
+-});
+-
+-test('normal mode, partial credentials: only the configured remote sinks are added', () => {
+-  // Only PostHog configured → no sentry/axiom.
+-  assert.deepEqual(
+-    names(buildTelemetrySinks(false, { env: { POSTHOG_API_KEY: 'phc_test' } })),
+-    ['local-jsonl', 'posthog'],
+-  );
+-  // Only Axiom (needs BOTH token and dataset) → token alone is not enough.
+-  assert.deepEqual(
+-    names(buildTelemetrySinks(false, { env: { AXIOM_TOKEN: 'ax_test' } })),
+-    ['local-jsonl'],
+-  );
+-  assert.deepEqual(
+-    names(buildTelemetrySinks(false, { env: { AXIOM_TOKEN: 'ax_test', AXIOM_DATASET: 'desktop' } })),
+-    ['local-jsonl', 'axiom'],
+-  );
+-});
+-
+-test('normal mode: sentry sink carries the app release + environment', () => {
+-  const sinks = buildTelemetrySinks(false, {
+-    env: { SENTRY_DSN: FULL_ENV.SENTRY_DSN, NODE_ENV: 'development' },
+-    getVersion: () => '2.9.1',
+-  });
+-  const sentry = sinks.find((s) => s.name === 'sentry');
+-  assert.equal(sentry.dsn, FULL_ENV.SENTRY_DSN);
+-  assert.equal(sentry.release, '2.9.1');
+-  assert.equal(sentry.environment, 'development');
+-});
+-
+-test('normal mode: release falls back to APP_VERSION, then "unknown"', () => {
+-  const withAppVersion = buildTelemetrySinks(false, {
+-    env: { SENTRY_DSN: FULL_ENV.SENTRY_DSN, APP_VERSION: '1.2.3' },
+-  });
+-  assert.equal(withAppVersion.find((s) => s.name === 'sentry').release, '1.2.3');
+-
+-  const withNeither = buildTelemetrySinks(false, { env: { SENTRY_DSN: FULL_ENV.SENTRY_DSN } });
+-  assert.equal(withNeither.find((s) => s.name === 'sentry').release, 'unknown');
+-});
+-
+-test('normal mode: a persisted telemetryInstallId is reused, not regenerated', () => {
+-  const existing = 'nd_deadbeefcafe0001';
+-  let setCalls = 0;
+-  const sinks = buildTelemetrySinks(false, {
+-    env: { POSTHOG_API_KEY: 'phc_test' },
+-    getSetting: (k) => (k === 'telemetryInstallId' ? existing : undefined),
+-    setSetting: () => { setCalls += 1; },
+-  });
+-  assert.equal(sinks.find((s) => s.name === 'posthog').distinctId, existing);
+-  assert.equal(setCalls, 0, 'must not overwrite an existing install id');
++test('no arguments: exactly one sink, local-jsonl, enabled', () => {
++  assert.deepEqual(buildTelemetrySinks(), [{ name: 'local-jsonl', enabled: true }]);
+ });
+ 
+-test('normal mode: a missing telemetryInstallId is generated and persisted once', () => {
+-  let stored;
+-  let setCalls = 0;
+-  const sinks = buildTelemetrySinks(false, {
+-    env: { POSTHOG_API_KEY: 'phc_test' },
+-    getSetting: (k) => (k === 'telemetryInstallId' ? stored : undefined),
+-    setSetting: (k, v) => { setCalls += 1; if (k === 'telemetryInstallId') stored = v; },
+-  });
+-  const distinctId = sinks.find((s) => s.name === 'posthog').distinctId;
+-  assert.match(distinctId, /^nd_[0-9a-f]{16}$/);
+-  assert.equal(setCalls, 1);
+-  assert.equal(stored, distinctId, 'the generated id is what gets persisted');
++test('POSTHOG_API_KEY / SENTRY_DSN / AXIOM_TOKEN in process.env produce NO remote sink', () => {
++  const saved = {};
++  for (const k of Object.keys(REMOTE_ENV)) { saved[k] = process.env[k]; process.env[k] = REMOTE_ENV[k]; }
++  try {
++    assert.deepEqual(buildTelemetrySinks().map((s) => s.name), ['local-jsonl']);
++  } finally {
++    for (const k of Object.keys(REMOTE_ENV)) {
++      if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
++    }
++  }
+ });
+ 
+-test('normal mode: settings accessors absent → distinctId stays undefined (no throw)', () => {
+-  const sinks = buildTelemetrySinks(false, { env: { POSTHOG_API_KEY: 'phc_test' } });
+-  const posthog = sinks.find((s) => s.name === 'posthog');
+-  assert.equal(posthog.distinctId, undefined);
++test('legacy call shapes (stealth flag + env/settings deps) still yield local-jsonl only', () => {
++  for (const undetectable of [true, false]) {
++    const sinks = buildTelemetrySinks(undetectable, { env: { ...REMOTE_ENV }, getVersion: () => '9.9.9', getSetting: () => undefined, setSetting: () => {} });
++    assert.deepEqual(sinks.map((s) => s.name), ['local-jsonl']);
++    assert.equal(JSON.stringify(sinks).includes('phc_'), false, 'no credential is carried through');
++  }
+ });
+ 
+-test('defaults: with no deps at all it reads process.env and never throws', () => {
+-  // No env object → uses process.env. We don't know what the CI env has, so we
+-  // only assert the invariant that ALWAYS holds: local-jsonl is first, and the
+-  // result is a non-empty array of {name, enabled} shapes.
+-  const sinks = buildTelemetrySinks(true);
+-  assert.equal(sinks[0].name, 'local-jsonl');
+-  assert.ok(Array.isArray(sinks) && sinks.length >= 1);
++test('telemetry sources contain no third-party telemetry host or outbound HTTP call', () => {
++  const dir = path.join(repoRoot, 'electron/services/telemetry');
++  const banned = /posthog|axiom|sentry|ingest\.|\bfetch\s*\(|https?\.request|XMLHttpRequest|net\.request/i;
++  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.ts'))) {
++    const code = fs.readFileSync(path.join(dir, f), 'utf8')
++      .split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n'); // comments may name the vendors
++    assert.doesNotMatch(code, banned, `${f} must stay local-only`);
++  }
+ });
+diff --git a/electron/services/telemetry/TelemetryService.ts b/electron/services/telemetry/TelemetryService.ts
+index 2b62f1f3..f278798f 100644
+--- a/electron/services/telemetry/TelemetryService.ts
++++ b/electron/services/telemetry/TelemetryService.ts
+@@ -78,30 +78,12 @@ export type TelemetryEventName =
+   | 'tokens_used'
+   | 'degraded_context';
+ 
+-export type TelemetrySinkName = 'local-jsonl' | 'posthog' | 'axiom' | 'sentry';
++// Local-only by design: no remote (third-party) sink type exists. See telemetrySinks.ts.
++export type TelemetrySinkName = 'local-jsonl';
+ 
+ export interface TelemetrySinkConfig {
+   name: TelemetrySinkName;
+   enabled: boolean;
+-  endpoint?: string;
+-  projectId?: string;
+-  /**
+-   * Credential for the sink. NEVER logged or echoed; used only to authenticate
+-   * the outbound POST. PostHog: project API key. Sentry: full DSN. Axiom: token
+-   * (with `dataset` set). Absent → the sink is treated as unconfigured (silently
+-   * skipped) even if `enabled` is true.
+-   */
+-  apiKey?: string;
+-  /** Sentry only: full DSN (preferred over apiKey when name === 'sentry'). */
+-  dsn?: string;
+-  /** Axiom only: dataset name (paired with `apiKey` = token). */
+-  dataset?: string;
+-  /** Optional stable, already-hashed distinct id for PostHog (never a raw key/email). */
+-  distinctId?: string;
+-  /** Release/version tag for Sentry events. */
+-  release?: string;
+-  /** Environment tag (e.g. 'production'). */
+-  environment?: string;
+ }
+ 
+ export interface TelemetryConfig {
+@@ -329,119 +311,11 @@ export class TelemetryService {
+         this.appendLocal(record);
+       }
+ 
+-      for (const sink of this.sinks) {
+-        if (!sink.enabled || sink.name === 'local-jsonl') continue;
+-        // Fire-and-forget remote dispatch. Each sender is fully guarded and
+-        // returns immediately — telemetry must never block or break the app.
+-        this.dispatchToSink(sink, record);
+-      }
+     } catch {
+       // Telemetry must never break app behavior.
+     }
+   }
+ 
+-  /**
+-   * Send one record to a remote sink. Dependency-free (raw fetch), non-blocking
+-   * (3s timeout, swallowed rejections), no-op when the sink lacks a credential.
+-   * NEVER ships a raw key/token — the record's properties are already sanitized;
+-   * the sink credential authenticates the transport only.
+-   */
+-  private dispatchToSink(sink: TelemetrySinkConfig, record: TelemetryRecord): void {
+-    try {
+-      const f: typeof fetch | undefined = (globalThis as { fetch?: typeof fetch }).fetch;
+-      if (typeof f !== 'function') return;
+-
+-      const post = (url: string, opts: RequestInit) => {
+-        try {
+-          const controller = new AbortController();
+-          const timer = setTimeout(() => controller.abort(), 3000);
+-          f(url, { ...opts, signal: controller.signal })
+-            .catch(() => {})
+-            .finally(() => clearTimeout(timer));
+-        } catch {
+-          // never throw
+-        }
+-      };
+-
+-      if (sink.name === 'posthog') {
+-        const apiKey = sink.apiKey;
+-        if (!apiKey) return; // unconfigured
+-        const host = (sink.endpoint || 'https://app.posthog.com').replace(/\/$/, '');
+-        post(`${host}/capture/`, {
+-          method: 'POST',
+-          headers: { 'Content-Type': 'application/json' },
+-          body: JSON.stringify({
+-            api_key: apiKey,
+-            event: record.name,
+-            distinct_id: sink.distinctId || 'natively-desktop',
+-            properties: {
+-              ...record.properties,
+-              ...(record.sessionId ? { session_id: record.sessionId } : {}),
+-              ...(record.modeId ? { mode_id: record.modeId } : {}),
+-              ...(record.provider ? { provider: record.provider } : {}),
+-              ...(typeof record.durationMs === 'number' ? { duration_ms: record.durationMs } : {}),
+-              ...(record.status ? { status: record.status } : {}),
+-              $lib: 'natively-desktop',
+-            },
+-            timestamp: record.timestamp,
+-          }),
+-        });
+-        return;
+-      }
+-
+-      if (sink.name === 'axiom') {
+-        const token = sink.apiKey;
+-        const dataset = sink.dataset || sink.endpoint;
+-        if (!token || !dataset) return;
+-        post(`https://api.axiom.co/v1/datasets/${encodeURIComponent(dataset)}/ingest`, {
+-          method: 'POST',
+-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+-          body: JSON.stringify([{ _time: record.timestamp, kind: record.name, source: 'desktop', ...record.properties,
+-            ...(record.sessionId ? { session_id: record.sessionId } : {}),
+-            ...(record.provider ? { provider: record.provider } : {}),
+-            ...(typeof record.durationMs === 'number' ? { duration_ms: record.durationMs } : {}),
+-            ...(record.status ? { status: record.status } : {}) }]),
+-        });
+-        return;
+-      }
+-
+-      if (sink.name === 'sentry') {
+-        // Only ERROR-ish events go to Sentry — it's not an analytics sink. We
+-        // forward records whose status looks like a failure or whose name marks
+-        // an error/crash; everything else is skipped (analytics belongs in
+-        // PostHog/Axiom).
+-        const looksError = record.status === 'error' || record.status === 'failed'
+-          || /error|fail|crash|reject/i.test(record.name);
+-        if (!looksError) return;
+-        const parsed = parseClientSentryDsn(sink.dsn || sink.apiKey);
+-        if (!parsed) return;
+-        const eventId = randomClientHex32();
+-        const event = {
+-          event_id: eventId,
+-          timestamp: record.timestamp,
+-          platform: 'node',
+-          level: 'error',
+-          logger: 'natively-desktop',
+-          release: sink.release || 'unknown',
+-          environment: sink.environment || 'production',
+-          tags: { service: 'natively-desktop', event: record.name, ...(record.provider ? { provider: record.provider } : {}) },
+-          extra: { ...record.properties, ...(record.status ? { status: record.status } : {}) },
+-          message: { formatted: `desktop:${record.name}${record.status ? ` (${record.status})` : ''}` },
+-        };
+-        const header = JSON.stringify({ event_id: eventId, sent_at: record.timestamp, dsn: parsed.dsn });
+-        const itemHeader = JSON.stringify({ type: 'event' });
+-        post(parsed.envelopeUrl, {
+-          method: 'POST',
+-          headers: { 'Content-Type': 'application/x-sentry-envelope', 'X-Sentry-Auth': parsed.authHeader },
+-          body: `${header}\n${itemHeader}\n${JSON.stringify(event)}\n`,
+-        });
+-        return;
+-      }
+-    } catch {
+-      // never throw from telemetry dispatch
+-    }
+-  }
+-
+   private appendLocal(record: TelemetryRecord): void {
+     try {
+       fs.mkdirSync(path.dirname(this.logFilePath), { recursive: true });
+@@ -499,33 +373,4 @@ function redactString(value: string): string {
+   return redacted;
+ }
+ 
+-// ── Client Sentry helpers (raw-HTTP envelope; no @sentry/electron dependency) ──
+-
+-interface ParsedSentryDsn { dsn: string; envelopeUrl: string; authHeader: string }
+-
+-/** Parse a Sentry DSN into ingest URL + auth header. Returns null if absent/invalid. */
+-export function parseClientSentryDsn(dsn: string | undefined): ParsedSentryDsn | null {
+-  if (!dsn || typeof dsn !== 'string') return null;
+-  try {
+-    const u = new URL(dsn);
+-    const publicKey = u.username;
+-    const projectId = u.pathname.replace(/^\//, '');
+-    if (!publicKey || !projectId) return null;
+-    return {
+-      dsn,
+-      envelopeUrl: `${u.protocol}//${u.host}/api/${projectId}/envelope/`,
+-      authHeader: `Sentry sentry_version=7, sentry_client=natively-desktop/1.0, sentry_key=${publicKey}`,
+-    };
+-  } catch {
+-    return null;
+-  }
+-}
+-
+-/** 32-hex event id, dependency-free (no node:crypto import needed in the renderer-safe path). */
+-function randomClientHex32(): string {
+-  let s = '';
+-  for (let i = 0; i < 32; i++) s += Math.floor(Math.random() * 16).toString(16);
+-  return s;
+-}
+-
+ export const telemetryService = new TelemetryService();
+diff --git a/electron/services/telemetry/telemetrySinks.ts b/electron/services/telemetry/telemetrySinks.ts
+index e79ba9a1..29ba93de 100644
+--- a/electron/services/telemetry/telemetrySinks.ts
++++ b/electron/services/telemetry/telemetrySinks.ts
+@@ -1,65 +1,15 @@
+-// Build the TelemetryService sink list for the current stealth state.
++// Build the TelemetryService sink list.
+ //
+-// Local JSONL always ships — it is written to the app's own userData folder and
+-// never leaves the machine, so it is invisible to an OS-level proctor. The
+-// remote sinks (PostHog / Axiom / Sentry) each open an outbound HTTPS
+-// connection to a third-party host (app.posthog.com, api.axiom.co,
+-// *.ingest.sentry.io). In undetectable mode the user is hiding from exactly
+-// that kind of proctor, so a network-level monitor would see the disguised
+-// process phoning home to analytics hosts — a dead giveaway. They are therefore
+-// dropped entirely when undetectable is on; only local-jsonl remains.
++// PRIVACY CONTRACT: the only sink is local JSONL, written to the app's own
++// userData folder. There is deliberately NO remote (PostHog / Axiom / Sentry /
++// any third-party) sink and no environment variable that can add one — a build
++// cannot ship captured or usage data to a third party through this module. Do
++// not reintroduce a remote sink here; first-party calls (licensing, AI proxy)
++// live elsewhere and are not telemetry.
+ //
+-// Each remote sink is still added ONLY when its credential env var is present
+-// (unset = silently local-only), so a normal-mode build with no telemetry env
+-// configured is unchanged.
+-//
+-// The module is dependency-free (no electron / SettingsManager imports) so it
+-// can be unit-tested in bare `node --test`. The app version, settings accessors
+-// and env are injected by the caller — main.ts passes the real ones.
+-
+-export interface TelemetrySinkDeps {
+-  /** App version, for the Sentry `release` tag. Omit → falls back to APP_VERSION. */
+-  getVersion?: () => string;
+-  /** Read a persisted setting (telemetryInstallId). */
+-  getSetting?: (key: string) => unknown;
+-  /** Persist a setting (telemetryInstallId). */
+-  setSetting?: (key: string, value: unknown) => void;
+-  /** Process env. Defaults to process.env. */
+-  env?: NodeJS.ProcessEnv;
+-}
+-
+-export function buildTelemetrySinks(
+-  isUndetectable: boolean,
+-  deps: TelemetrySinkDeps = {},
+-): Array<Record<string, unknown>> {
+-  const env = deps.env ?? process.env;
+-  const sinks: Array<Record<string, unknown>> = [{ name: 'local-jsonl', enabled: true }];
+-  if (isUndetectable) return sinks;
+-
+-  const release = (deps.getVersion ? deps.getVersion() : undefined) || env.APP_VERSION || 'unknown';
+-  const environment = env.NODE_ENV === 'development' ? 'development' : 'production';
+-
+-  // A stable, NON-PII install id (random, persisted in settings) lets PostHog
+-  // dedupe sessions without ever shipping a key/email.
+-  let distinctId: string | undefined;
+-  if (deps.getSetting && deps.setSetting) {
+-    try {
+-      distinctId = deps.getSetting('telemetryInstallId') as string | undefined;
+-      if (!distinctId) {
+-        distinctId = `nd_${Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join('')}`;
+-        deps.setSetting('telemetryInstallId', distinctId);
+-      }
+-    } catch { /* settings unavailable — distinctId stays undefined */ }
+-  }
++// Dependency-free (no electron / SettingsManager imports) so it can be
++// unit-tested in bare `node --test`.
+ 
+-  if (env.POSTHOG_API_KEY) {
+-    sinks.push({ name: 'posthog', enabled: true, apiKey: env.POSTHOG_API_KEY, endpoint: env.POSTHOG_HOST || 'https://app.posthog.com', distinctId });
+-  }
+-  if (env.SENTRY_DSN) {
+-    sinks.push({ name: 'sentry', enabled: true, dsn: env.SENTRY_DSN, release, environment });
+-  }
+-  if (env.AXIOM_TOKEN && env.AXIOM_DATASET) {
+-    sinks.push({ name: 'axiom', enabled: true, apiKey: env.AXIOM_TOKEN, dataset: env.AXIOM_DATASET });
+-  }
+-  return sinks;
++export function buildTelemetrySinks(): Array<{ name: 'local-jsonl'; enabled: true }> {
++  return [{ name: 'local-jsonl', enabled: true }];
+ }

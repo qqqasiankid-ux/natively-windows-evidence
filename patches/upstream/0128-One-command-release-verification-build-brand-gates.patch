@@ -1,0 +1,50 @@
+From 77fa44e119d8dc1d8b52f6bb00e2e9f10d5028eb Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 08:48:44 -0500
+Subject: [PATCH 128/130] One-command release verification (build + brand +
+ gates)
+
+---
+ CHANGELOG.md              | 1 +
+ docs/release-readiness.md | 1 +
+ package.json              | 3 ++-
+ 3 files changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index fc94883f..dae45855 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -7,6 +7,7 @@
+ - **Per-meeting AI budget** — `sessionTokenCap` (or `NATIVELY_SESSION_TOKEN_CAP`) caps the estimated tokens one meeting may spend. Once reached, automatic and manual AI calls are refused in the main process instead of billed. It is now a bounded field in Settings › General › Advanced (0 = unlimited), changes apply without a restart, and the panel also shows live estimated spend and refused-call count from `get-session-budget`.
+ - **getDisplayMedia exclusion test** — `npm run test:capture:gdm` captures the screen through WebRTC and checks the protected/control colours: 0.04% vs 2.97% protected-on, 2.61% when off, 0.04% re-protected. Covers the capture stack `desktopCapturer` does not.
+ - **Capture harness robustness** — forces a recomposite after lifting protection and ignores wallpaper-tint false positives; final run 0.0% / 99.4% / 99.5% / 0.0%.
++- **One-command release verification** — `npm run verify:release` runs a clean renderer build, the built-brand scan, then the full gate chain.
+ - **BYOK coverage guard** — a test pins live streaming paths for OpenAI, Anthropic, Gemini, OpenRouter and Ollama, plus the fast-model seam covering user endpoints.
+ - **Build tooling updated** — `@electron/notarize` 3.1.2, `@electron/rebuild` 4.2.1, `@playwright/test` 1.65.2, `@napi-rs/cli` 3.11.1 (production audit remains 0 vulnerabilities; the remaining 8 are build-time dev transitive deps).
+ - **Outbound enforcement (opt-in)** — `NATIVELY_EGRESS_ENFORCE=1` makes the runtime guard refuse any fetch to an unreviewed host with 403 `outbound_blocked`; user-configured provider hosts are registered from their cURL templates. A boot with enforcement enabled completed cleanly.
+diff --git a/docs/release-readiness.md b/docs/release-readiness.md
+index 43840ec4..4083c9af 100644
+--- a/docs/release-readiness.md
++++ b/docs/release-readiness.md
+@@ -30,6 +30,7 @@ checkout.
+ ## Commands
+ 
+ ```bash
++npm run verify:release    # clean build + built-brand check + the full gate chain
+ npm run verify:gates      # typecheck + lint + privacy + outbound + all suites + crash/stealth
+ npm run test:capture      # live macOS desktopCapturer exclusion (awake display)
+ npm run test:capture:gdm  # live macOS getDisplayMedia/WebRTC exclusion
+diff --git a/package.json b/package.json
+index fbfa66d0..e47c5813 100644
+--- a/package.json
++++ b/package.json
+@@ -152,7 +152,8 @@
+     "audit:egress:byok": "cross-env NATIVELY_BYOK_ONLY=1 node scripts/audit-runtime-egress.mjs --seconds=45",
+     "verify:brand": "node scripts/verify-brand-build.mjs",
+     "audit:egress:enforce": "cross-env NATIVELY_EGRESS_AUDIT=1 NATIVELY_EGRESS_ENFORCE=1 node scripts/audit-runtime-egress.mjs --seconds=45",
+-    "test:capture:gdm": "cross-env NATIVELY_CORE_SMOKE=1 npm run build:electron && node scripts/run-electron-check.mjs tests/capture/getdisplaymedia.check.mjs"
++    "test:capture:gdm": "cross-env NATIVELY_CORE_SMOKE=1 npm run build:electron && node scripts/run-electron-check.mjs tests/capture/getdisplaymedia.check.mjs",
++    "verify:release": "npm run build && npm run verify:brand && npm run verify:gates"
+   },
+   "build": {
+     "generateUpdatesFilesForAllChannels": true,

@@ -1,0 +1,46 @@
+From 8b0430e607e4cb1c80e04db335d2bfe23f4b85e0 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:38:34 -0500
+Subject: [PATCH 038/130] Qwen reconnect test: wait for the dial instead of a
+ fixed delay (slow refused connects on Windows)
+
+---
+ .../QwenReconnectBounded2026_12_03.test.mjs      | 16 +++++++++++-----
+ 1 file changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/electron/audio/__tests__/QwenReconnectBounded2026_12_03.test.mjs b/electron/audio/__tests__/QwenReconnectBounded2026_12_03.test.mjs
+index 28812c0e..5d1fcdb5 100644
+--- a/electron/audio/__tests__/QwenReconnectBounded2026_12_03.test.mjs
++++ b/electron/audio/__tests__/QwenReconnectBounded2026_12_03.test.mjs
+@@ -41,20 +41,26 @@ test('an endpoint that never answers: bounded connects, a terminal error, then s
+   const stt = new QwenRealtimeSTT('sk-test');
+   const errors = [];
+   stt.on('error', (e) => errors.push(e));
+-  const pump = async (rounds) => {
++  // One round = wait for the dial to report (a refused connect errors; Windows can take ~2 s to
++  // say so), let the close land, then fire whichever backoff/cooldown timer is armed.
++  const pump = async (rounds, { dialExpected = true } = {}) => {
+     for (let i = 0; i < rounds; i++) {
+-      await new Promise((r) => realSetTimeout(r, 15)); // let the refused socket report
+-      mock.timers.tick(31_000); // fires whichever backoff/cooldown timer is armed
++      const seen = errors.length;
++      const t0 = Date.now();
++      while (dialExpected && errors.length === seen && Date.now() - t0 < 5000) await new Promise((r) => realSetTimeout(r, 5));
++      await new Promise((r) => realSetTimeout(r, 15));
++      mock.timers.tick(31_000);
+     }
+   };
+   try {
+     stt.start();
+-    await pump(60);
++    for (let i = 0; i < 60 && !errors.some((e) => e.terminal === true); i++) await pump(1);
++    await pump(2, { dialExpected: false }); // anything wrongly still scheduled would dial now
+     const connects = lookups;
+     assert.ok(connects <= 20, `${connects} connects over 60 rounds: unbounded`);
+     const terminal = errors.filter((e) => e.terminal === true);
+     assert.equal(terminal.length, 1, 'exactly one terminal error so sttFailover can move on');
+-    await pump(40); // another ~20 simulated minutes
++    await pump(40, { dialExpected: false }); // another ~20 simulated minutes
+     assert.equal(lookups, connects, 'no connect after giving up');
+ 
+     // An explicit start() (user restarts the meeting) re-arms a fresh budget.

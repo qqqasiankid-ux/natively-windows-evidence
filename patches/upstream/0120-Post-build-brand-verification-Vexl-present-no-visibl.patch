@@ -1,0 +1,103 @@
+From d53a54adc5232f32761b1d23c73ba8ee5d01c7ff Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 07:19:06 -0500
+Subject: [PATCH 120/130] Post-build brand verification (Vexl present, no
+ visible Natively copy)
+
+---
+ CHANGELOG.md                   |  1 +
+ docs/release-readiness.md      |  1 +
+ package.json                   |  3 ++-
+ scripts/verify-brand-build.mjs | 45 ++++++++++++++++++++++++++++++++++
+ 4 files changed, 49 insertions(+), 1 deletion(-)
+ create mode 100644 scripts/verify-brand-build.mjs
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index dad6eb41..4b5c2107 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,7 @@
+ ### Added
+ 
+ - **Per-meeting AI budget** — `sessionTokenCap` (or `NATIVELY_SESSION_TOKEN_CAP`) caps the estimated tokens one meeting may spend. Once reached, automatic and manual AI calls are refused in the main process instead of billed. 0/unset keeps today's unlimited behavior; the ledger is readable over `get-session-budget`.
++- **Built-brand check** — `npm run verify:brand` scans the production renderer after a build: Vexl must be present and no user-visible “Natively” copy (identifiers/URLs/font names excepted) may survive.
+ - **Renderer isolation checks** — every BrowserWindow is asserted to use `contextIsolation: true` / `nodeIntegration: false`, and the shell CSP is pinned to no eval/object/base/inline-script.
+ - **Zod IPC validation** — `set-model`, `open-external`, `set-setting`, the id/array channels and every `*-api-key` setter parse their renderer argument with shared schemas (bounded model id; https / macOS-settings URL only; bounded key with no control characters) before the main process uses it.
+ - **First-run BYOK path** — the welcome screen now offers “Use my own API keys”, which opens Settings › AI Providers and finishes onboarding, so a fresh install can be set up without a `.env` file or a plan.
+diff --git a/docs/release-readiness.md b/docs/release-readiness.md
+index 2f30c153..73019612 100644
+--- a/docs/release-readiness.md
++++ b/docs/release-readiness.md
+@@ -36,6 +36,7 @@ npm run test:capture:win  # Win32 WDA_EXCLUDEFROMCAPTURE + WS_EX_TOOLWINDOW (Win
+ npm run test:stealth:mac  # accessory policy + sanitized window titles (macOS)
+ npm run audit:egress      # boot with an isolated profile; classify every fetch origin
+ npm run verify:audit      # npm audit --omit=dev (currently 0)
++npm run build && npm run verify:brand  # built renderer says Vexl, not Natively
+ ```
+ 
+ ## Known environment limits
+diff --git a/package.json b/package.json
+index f213779d..8cf717a0 100644
+--- a/package.json
++++ b/package.json
+@@ -149,7 +149,8 @@
+     "test:stealth:mac": "node scripts/verify-macos-stealth.mjs --seconds=60",
+     "test:capture:win": "cross-env NATIVELY_CORE_SMOKE=1 npm run build:electron && node scripts/run-electron-check.mjs tests/capture/windows-affinity.check.mjs",
+     "verify:audit": "npm audit --omit=dev",
+-    "audit:egress:byok": "cross-env NATIVELY_BYOK_ONLY=1 node scripts/audit-runtime-egress.mjs --seconds=45"
++    "audit:egress:byok": "cross-env NATIVELY_BYOK_ONLY=1 node scripts/audit-runtime-egress.mjs --seconds=45",
++    "verify:brand": "node scripts/verify-brand-build.mjs"
+   },
+   "build": {
+     "generateUpdatesFilesForAllChannels": true,
+diff --git a/scripts/verify-brand-build.mjs b/scripts/verify-brand-build.mjs
+new file mode 100644
+index 00000000..c06fb6db
+--- /dev/null
++++ b/scripts/verify-brand-build.mjs
+@@ -0,0 +1,45 @@
++#!/usr/bin/env node
++// Post-build brand check: the shipped renderer must show Vexl, and no
++// user-visible "Natively" may survive the text transform. Identifiers, repo
++// URLs, key prefixes and env-style names are allowed (they are not copy).
++//
++//   npm run build && node scripts/verify-brand-build.mjs
++import fs from 'node:fs';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++
++const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
++const ASSETS = path.join(ROOT, 'dist', 'assets');
++if (!fs.existsSync(ASSETS)) {
++  console.error('[brand] dist/assets is missing — run `npm run build` first');
++  process.exit(2);
++}
++
++// Not user-visible copy: component names, repo org/repo, camelCase fields,
++// key prefixes, env-style identifiers and the data-URI mark label.
++const ALLOWED = [
++  /NativelyInterface/g, /Natively-AI-assistant/g, /hasNativelyKey/g,
++  /NativelyAPI/g, /NativelyApi/g, /NativelyQuotaBanner/g, /NativelyLayer/g,
++  /Natively[A-Za-z]/g, /Natively Title/g, /Natively%20mark/g, /natively_sk_/g, /NATIVELY_/g,
++];
++
++let vexl = 0;
++const leftovers = [];
++for (const file of fs.readdirSync(ASSETS)) {
++  if (!/\.(js|css)$/.test(file)) continue;
++  let text = fs.readFileSync(path.join(ASSETS, file), 'utf8');
++  if (text.includes('Vexl')) vexl++;
++  for (const re of ALLOWED) text = text.replace(re, '');
++  for (const m of text.matchAll(/.{0,30}Natively.{0,30}/g)) leftovers.push(`${file}: …${m[0]}…`);
++}
++
++if (!vexl) {
++  console.error('[brand] FAIL: the built renderer never mentions Vexl — the brand transform did not run');
++  process.exit(1);
++}
++if (leftovers.length) {
++  console.error(`[brand] FAIL: ${leftovers.length} user-visible "Natively" string(s) survived:`);
++  for (const line of leftovers.slice(0, 20)) console.error(`  - ${line}`);
++  process.exit(1);
++}
++console.log(`[brand] PASS — Vexl in ${vexl} asset(s); no user-visible Natively copy left.`);

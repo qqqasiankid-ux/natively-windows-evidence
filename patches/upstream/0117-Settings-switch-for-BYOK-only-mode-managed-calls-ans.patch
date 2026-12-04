@@ -1,0 +1,107 @@
+From 21fa6a171c3351bce1125ef19d96011dfe814e49 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 04:39:16 -0500
+Subject: [PATCH 117/130] Settings switch for BYOK-only mode (managed calls
+ answered locally, funnel off)
+
+---
+ CHANGELOG.md                                  |  2 +-
+ src/components/SettingsOverlay.tsx            | 30 +++++++++++++++++++
+ .../ByokOnlySettingUi2026_12_04.test.mjs      | 20 +++++++++++++
+ 3 files changed, 51 insertions(+), 1 deletion(-)
+ create mode 100644 src/components/__tests__/ByokOnlySettingUi2026_12_04.test.mjs
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 867a32cc..78242ade 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -8,7 +8,7 @@
+ - **Zod IPC validation** — `set-model`, `open-external`, `set-setting`, the id/array channels and every `*-api-key` setter parse their renderer argument with shared schemas (bounded model id; https / macOS-settings URL only; bounded key with no control characters) before the main process uses it.
+ - **First-run BYOK path** — the welcome screen now offers “Use my own API keys”, which opens Settings › AI Providers and finishes onboarding, so a fresh install can be set up without a `.env` file or a plan.
+ - **macOS DMG verified** — built `corespeechd-3.2.1-x64.dmg`, mounted it as **Vexl**, confirmed the app inside is the stealth `corespeechd.app` with bundle id `ai.vexl.assistant`; the Windows workflow builds the `.exe` counterpart.
+-- **BYOK-only mode** — the persisted `byokOnly` setting (or `NATIVELY_BYOK_ONLY=1`) answers every fetch to `*.natively.software` / `*.natively.workers.dev` locally with 503 `byok_only` (matching an outage, so fallbacks word it normally) and disables funnel telemetry. A 45 s boot with the flag recorded **zero** outbound requests.
++- **BYOK-only mode** — the persisted `byokOnly` setting — now a switch in Settings › General › Advanced — or `NATIVELY_BYOK_ONLY=1` answers every fetch to `*.natively.software` / `*.natively.workers.dev` locally with 503 `byok_only` (matching an outage, so fallbacks word it normally) and disables funnel telemetry. A 45 s boot with the flag recorded **zero** outbound requests.
+ - **Packaged egress audit** — an Intel `.app` was packaged, identity-verified, booted under Rosetta with the egress ledger, and made 13 requests to only `localhost` (Ollama) and `api.natively.software`.
+ - **CI runs the OS harnesses** — the Windows matrix leg now executes `test:capture:win` (Win32 affinity/toolwindow flags) and both legs run `test:crash` (real BrowserWindow crash → restore), so gate 3/4 evidence is produced on every push instead of only locally.
+ - **Windows capture-affinity check** — `npm run test:capture:win` reads `GetWindowDisplayAffinity` back from the OS (protected 0x11/0x01, control/off 0) and verifies `WS_EX_TOOLWINDOW` and `WS_EX_NOACTIVATE` on non-activating windows; the Windows release workflow runs it on a real host.
+diff --git a/src/components/SettingsOverlay.tsx b/src/components/SettingsOverlay.tsx
+index fe730fe4..6f25cdd2 100644
+--- a/src/components/SettingsOverlay.tsx
++++ b/src/components/SettingsOverlay.tsx
+@@ -813,6 +813,8 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
+     const [verboseLogging, setVerboseLogging] = useState(false);
+     // On unless the user turned it off; the main process is the source of truth.
+     const [usageStatistics, setUsageStatistics] = useState(true);
++    // BYOK-only: managed-backend calls are answered locally; only own keys used.
++    const [byokOnly, setByokOnly] = useState(false);
+     const [showVerboseToast, setShowVerboseToast] = useState(false);
+     const verboseToastTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+     const [exportingLogs, setExportingLogs] = useState(false);
+@@ -891,6 +893,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
+             window.electronAPI?.getDisguise?.().then(setDisguiseMode).catch(() => { });
+             window.electronAPI?.getVerboseLogging?.().then(setVerboseLogging).catch(() => { });
+             window.electronAPI?.getUsageStatistics?.().then((v) => setUsageStatistics(v !== false)).catch(() => { });
++            window.electronAPI?.getSetting?.('byokOnly').then((v) => setByokOnly(v === true)).catch(() => { });
+             window.electronAPI?.getAmbientChatEnabled?.().then(setAmbientChatEnabled).catch(() => { });
+             window.electronAPI?.getAutoAnswerEnabled?.().then(setAutoAnswerEnabled).catch(() => { });
+             refreshAutoAnswerAccess();
+@@ -3383,6 +3386,33 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
+                                                         />
+                                                     </div>
+ 
++                                                    {/* BYOK only */}
++                                                    <div className="flex items-center justify-between px-4 py-3">
++                                                        <div className="flex items-center gap-4">
++                                                            <div className="w-10 h-10 bg-bg-settings-tile rounded-lg border border-border-subtle text-text-primary flex items-center justify-center shrink-0">
++                                                                <Shield size={20} />
++                                                            </div>
++                                                            <div>
++                                                                <h3 className="settings-title text-text-primary">{t('BYOK only')}</h3>
++                                                                <p className="text-xs text-text-secondary mt-0.5">
++                                                                    {t('Answer every managed-backend call locally. Only your own provider keys leave this computer.')}
++                                                                </p>
++                                                            </div>
++                                                        </div>
++                                                        <SettingsToggle
++                                                            checked={byokOnly}
++                                                            label={t('BYOK only')}
++                                                            onChange={() => {
++                                                                const next = !byokOnly;
++                                                                setByokOnly(next);
++                                                                const pending = window.electronAPI?.setSetting?.('byokOnly', next);
++                                                                if (!pending) { setByokOnly(!next); return; }
++                                                                pending.catch(() => setByokOnly(!next));
++                                                            }}
++                                                            className={byokOnly ? 'bg-accent-primary border border-transparent' : 'bg-bg-toggle-switch border border-border-muted'}
++                                                        />
++                                                    </div>
++
+                                                     {/* Debug Logging */}
+                                                     <div className="flex items-center justify-between px-4 py-3">
+                                                         <div className="flex items-center gap-4">
+diff --git a/src/components/__tests__/ByokOnlySettingUi2026_12_04.test.mjs b/src/components/__tests__/ByokOnlySettingUi2026_12_04.test.mjs
+new file mode 100644
+index 00000000..0512cbd1
+--- /dev/null
++++ b/src/components/__tests__/ByokOnlySettingUi2026_12_04.test.mjs
+@@ -0,0 +1,20 @@
++// The BYOK-only setting must have a GUI switch, not just an env var.
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++
++const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
++const src = fs.readFileSync(path.join(ROOT, 'src/components/SettingsOverlay.tsx'), 'utf8');
++
++test('the settings panel reads and writes byokOnly', () => {
++  assert.match(src, /const \[byokOnly, setByokOnly\] = useState\(false\)/);
++  assert.match(src, /getSetting\?\.\('byokOnly'\)/);
++  assert.match(src, /setSetting\?\.\('byokOnly', next\)/);
++});
++
++test('the switch says what it does', () => {
++  assert.match(src, /t\('BYOK only'\)/);
++  assert.match(src, /managed-backend call locally/i);
++});

@@ -1,0 +1,153 @@
+From 208887b4d9ec81846c83731bf08421806403dab7 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:20:16 -0500
+Subject: [PATCH 008/130] Qwen STT: bound cooldown-revive reconnect loop, add
+ backoff jitter
+
+---
+ electron/audio/QwenRealtimeSTT.ts             | 18 ++++-
+ .../QwenReconnectBounded2026_12_03.test.mjs   | 70 +++++++++++++++++++
+ 2 files changed, 86 insertions(+), 2 deletions(-)
+ create mode 100644 electron/audio/__tests__/QwenReconnectBounded2026_12_03.test.mjs
+
+diff --git a/electron/audio/QwenRealtimeSTT.ts b/electron/audio/QwenRealtimeSTT.ts
+index e8b548a7..2d2a3571 100644
+--- a/electron/audio/QwenRealtimeSTT.ts
++++ b/electron/audio/QwenRealtimeSTT.ts
+@@ -3,11 +3,14 @@ import { EventEmitter } from 'events';
+ import WebSocket from 'ws';
+ import { RECOGNITION_LANGUAGES } from '../config/languages';
+ import { RealtimeSilenceTail } from './realtimeSilenceTail';
++import { backoffDelayMs } from '../utils/retry';
+ 
+ const URL = 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3-asr-flash-realtime';
+ const OUTPUT_RATE = 16_000;
+ const MAX_BUFFER_MS = 2_000;
+ const RECONNECT_COOLDOWN_MS = 30_000;
++/** Cooldown rounds (each a fresh burst of retries) before the endpoint is declared down. */
++const MAX_COOLDOWN_REVIVES = 2;
+ const SUPPORTED_LANGUAGES = new Set([
+     'zh', 'yue', 'en', 'ja', 'de', 'ko', 'ru', 'fr', 'pt', 'ar', 'it', 'es',
+     'hi', 'id', 'th', 'tr', 'uk', 'vi', 'cs', 'da', 'fil', 'fi', 'is', 'ms',
+@@ -54,6 +57,7 @@ export class QwenRealtimeSTT extends EventEmitter {
+     private queued: Buffer[] = [];
+     private queuedBytes = 0;
+     private reconnectAttempts = 0;
++    private cooldownRevives = 0;
+     private readyAt = 0;
+     private reconnectTimer: NodeJS.Timeout | null = null;
+     private sequence = 0;
+@@ -88,6 +92,7 @@ export class QwenRealtimeSTT extends EventEmitter {
+         this.active = true;
+         this.terminalFailure = false;
+         this.reconnectAttempts = 0;
++        this.cooldownRevives = 0;
+         this.readyAt = 0;
+         this.connect();
+     }
+@@ -236,18 +241,27 @@ export class QwenRealtimeSTT extends EventEmitter {
+             if (!this.active || this.terminalFailure) return;
+             if (this.readyAt && Date.now() - this.readyAt > 30_000) {
+                 this.reconnectAttempts = 0;
++                this.cooldownRevives = 0;
+             }
+             this.readyAt = 0;
+             if (++this.reconnectAttempts > 5) {
++                if (this.cooldownRevives >= MAX_COOLDOWN_REVIVES) {
++                    // Latch off like the other streaming providers: terminal lets
++                    // sttFailover move on; start() re-arms.
++                    this.terminalFailure = true;
++                    this.emit('error', Object.assign(new Error('Qwen ASR connection failed after retries'), { terminal: true }));
++                    return;
++                }
++                this.cooldownRevives++;
+                 this.reconnectTimer = setTimeout(() => {
+                     this.reconnectTimer = null;
+                     this.reconnectAttempts = 0;
+                     this.connect();
+-                }, RECONNECT_COOLDOWN_MS);
++                }, backoffDelayMs(0, RECONNECT_COOLDOWN_MS, RECONNECT_COOLDOWN_MS));
+                 this.emit('error', new Error('Qwen ASR connection failed after retries'));
+                 return;
+             }
+-            const delay = Math.min(1_000 * 2 ** (this.reconnectAttempts - 1), 10_000);
++            const delay = backoffDelayMs(this.reconnectAttempts - 1, 1_000, 10_000);
+             this.reconnectTimer = setTimeout(() => {
+                 this.reconnectTimer = null;
+                 this.connect();
+diff --git a/electron/audio/__tests__/QwenReconnectBounded2026_12_03.test.mjs b/electron/audio/__tests__/QwenReconnectBounded2026_12_03.test.mjs
+new file mode 100644
+index 00000000..28812c0e
+--- /dev/null
++++ b/electron/audio/__tests__/QwenReconnectBounded2026_12_03.test.mjs
+@@ -0,0 +1,70 @@
++// QwenRealtimeSTT reconnect must end. The close handler used to retry five
++// times, sit out a 30 s cooldown, reset the counter and start over — forever —
++// for an endpoint that never comes back (offline laptop, blocked region).
++//
++// Fault injection: dns.lookup is pointed at 127.0.0.1 so the real `ws` client
++// dials a CLOSED local port 443 (instant ECONNREFUSED, no internet). Timers are
++// driven by node:test's mock clock.
++//
++// Run with: NATIVELY_CORE_SMOKE=1 node scripts/build-electron.js && node --test electron/audio/__tests__/QwenReconnectBounded2026_12_03.test.mjs
++import { test, mock } from 'node:test';
++import assert from 'node:assert/strict';
++import dns from 'node:dns';
++import net from 'node:net';
++import Module from 'node:module';
++import path from 'node:path';
++import { fileURLToPath, pathToFileURL } from 'node:url';
++
++const __dirname = path.dirname(fileURLToPath(import.meta.url));
++const distRoot = path.resolve(__dirname, '../../../dist-electron/electron/audio');
++
++const origLoad = Module._load;
++Module._load = function patchedLoad(request) {
++  if (request === 'electron') return { app: { getAppPath: () => '/tmp/fake-natively-app', isPackaged: false, isReady: () => false } };
++  return origLoad.apply(this, arguments);
++};
++const { QwenRealtimeSTT } = await import(pathToFileURL(path.join(distRoot, 'QwenRealtimeSTT.js')).href);
++
++const portOpen = await new Promise((r) => { const s = net.connect(443, '127.0.0.1'); s.on('connect', () => { s.destroy(); r(true); }); s.on('error', () => r(false)); });
++const realSetTimeout = globalThis.setTimeout;
++const realLookup = dns.lookup;
++
++test('an endpoint that never answers: bounded connects, a terminal error, then silence', { skip: portOpen && 'something is listening on 127.0.0.1:443' }, async () => {
++  let lookups = 0;
++  dns.lookup = (host, opts, cb) => {
++    if (typeof opts === 'function') { cb = opts; opts = {}; }
++    if (host !== 'dashscope.aliyuncs.com') return realLookup(host, opts, cb);
++    lookups++;
++    return opts?.all ? cb(null, [{ address: '127.0.0.1', family: 4 }]) : cb(null, '127.0.0.1', 4);
++  };
++  mock.timers.enable({ apis: ['setTimeout'] });
++  const stt = new QwenRealtimeSTT('sk-test');
++  const errors = [];
++  stt.on('error', (e) => errors.push(e));
++  const pump = async (rounds) => {
++    for (let i = 0; i < rounds; i++) {
++      await new Promise((r) => realSetTimeout(r, 15)); // let the refused socket report
++      mock.timers.tick(31_000); // fires whichever backoff/cooldown timer is armed
++    }
++  };
++  try {
++    stt.start();
++    await pump(60);
++    const connects = lookups;
++    assert.ok(connects <= 20, `${connects} connects over 60 rounds: unbounded`);
++    const terminal = errors.filter((e) => e.terminal === true);
++    assert.equal(terminal.length, 1, 'exactly one terminal error so sttFailover can move on');
++    await pump(40); // another ~20 simulated minutes
++    assert.equal(lookups, connects, 'no connect after giving up');
++
++    // An explicit start() (user restarts the meeting) re-arms a fresh budget.
++    stt.stop();
++    stt.start();
++    await pump(3);
++    assert.ok(lookups > connects, 'start() must be able to retry again');
++  } finally {
++    stt.stop();
++    mock.timers.reset();
++    dns.lookup = realLookup;
++  }
++});

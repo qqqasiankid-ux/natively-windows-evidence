@@ -1,0 +1,110 @@
+From ae85beab9599f06b8ebbf4c255bb79fb7c3ee5aa Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:37:41 -0500
+Subject: [PATCH 037/130] Capture: drop native errors that arrive after
+ destroy() instead of throwing out of the napi callback
+
+---
+ electron/audio/MicrophoneCapture.ts           |  4 +-
+ electron/audio/SystemAudioCapture.ts          |  4 +-
+ ...NativeErrorAfterDestroy2026_12_03.test.mjs | 61 +++++++++++++++++++
+ 3 files changed, 67 insertions(+), 2 deletions(-)
+ create mode 100644 electron/audio/__tests__/CaptureLateNativeErrorAfterDestroy2026_12_03.test.mjs
+
+diff --git a/electron/audio/MicrophoneCapture.ts b/electron/audio/MicrophoneCapture.ts
+index b89ea79e..31f4df6e 100644
+--- a/electron/audio/MicrophoneCapture.ts
++++ b/electron/audio/MicrophoneCapture.ts
+@@ -199,7 +199,9 @@ export class MicrophoneCapture extends EventEmitter {
+                     console.error('[MicrophoneCapture] Callback error:', err);
+                     this.isRecording = false; // Allow recovery via restart
+                     this.preWarmEnabled = false;
+-                    this.emit('error', err);
++                    // destroy() strips the listeners; an unheard 'error' emit throws out of the native
++                    // callback (uncaughtException), so a late platform error is only logged (above).
++                    if (this.listenerCount('error') > 0) this.emit('error', err);
+                     return;
+                 }
+                 if (chunk && chunk.length > 0) {
+diff --git a/electron/audio/SystemAudioCapture.ts b/electron/audio/SystemAudioCapture.ts
+index 3784197f..d3a10b1c 100644
+--- a/electron/audio/SystemAudioCapture.ts
++++ b/electron/audio/SystemAudioCapture.ts
+@@ -200,7 +200,9 @@ export class SystemAudioCapture extends EventEmitter {
+                             if (this._teardownPromise === retire) this._teardownPromise = null;
+                         });
+                     }
+-                    this.emit('error', err);
++                    // destroy() strips the listeners; an unheard 'error' emit throws out of the native
++                    // callback (uncaughtException), so a late platform error is only logged (above).
++                    if (this.listenerCount('error') > 0) this.emit('error', err);
+                     return;
+                 }
+                 if (chunk && chunk.length > 0) {
+diff --git a/electron/audio/__tests__/CaptureLateNativeErrorAfterDestroy2026_12_03.test.mjs b/electron/audio/__tests__/CaptureLateNativeErrorAfterDestroy2026_12_03.test.mjs
+new file mode 100644
+index 00000000..bc9cc3b7
+--- /dev/null
++++ b/electron/audio/__tests__/CaptureLateNativeErrorAfterDestroy2026_12_03.test.mjs
+@@ -0,0 +1,61 @@
++// A native capture callback can still deliver an error AFTER destroy(): the
++// native stop is deferred, and a device pulled / stream stopped by the platform
++// reports through the same threadsafe callback. destroy() has already removed
++// every listener, and EventEmitter THROWS on an unheard 'error' — out of the
++// napi callback, i.e. an uncaughtException, which main.ts turns into
++// "close the database and exit". Same code on macOS (CoreAudio) and Windows
++// (WASAPI); the native layer is faked, the JS wrapper is the real one.
++//
++// Harness: fake native module injection as in MicFailedStartReleasesHandle2026_08_14.
++// Run with: NATIVELY_CORE_SMOKE=1 node scripts/build-electron.js && node --test electron/audio/__tests__/CaptureLateNativeErrorAfterDestroy2026_12_03.test.mjs
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import Module from 'node:module';
++import path from 'node:path';
++import { fileURLToPath, pathToFileURL } from 'node:url';
++
++const __dirname = path.dirname(fileURLToPath(import.meta.url));
++const distRoot = path.resolve(__dirname, '../../../dist-electron/electron/audio');
++
++const callbacks = {};
++const fake = (key) => function () {
++  return {
++    start(cb) { callbacks[key] = cb; },
++    stop() {},
++    getSampleRate: () => 16000,
++    getNativeSampleRate: () => 48000,
++  };
++};
++const fakeNativeModule = {
++  getHardwareId: () => 'fake', verifyGumroadKey: async () => 'fake',
++  getInputDevices: () => [], getOutputDevices: () => [],
++  SystemAudioCapture: fake('system'),
++  MicrophoneCapture: fake('mic'),
++};
++const origLoad = Module._load;
++Module._load = function patched(request) {
++  if (request === 'electron') return { app: { getAppPath: () => '/tmp/fake', isPackaged: false, isReady: () => false } };
++  if (request.endsWith('.node') || request.includes('native-module')) return fakeNativeModule;
++  return origLoad.apply(this, arguments);
++};
++const { MicrophoneCapture } = await import(pathToFileURL(path.join(distRoot, 'MicrophoneCapture.js')).href);
++const { SystemAudioCapture } = await import(pathToFileURL(path.join(distRoot, 'SystemAudioCapture.js')).href);
++
++for (const [name, Ctor, key] of [['MicrophoneCapture', MicrophoneCapture, 'mic'], ['SystemAudioCapture', SystemAudioCapture, 'system']]) {
++  test(`${name}: a native error after destroy() is dropped, not thrown`, async () => {
++    const cap = new Ctor(undefined);
++    const seen = [];
++    cap.on('error', (e) => seen.push(e));
++    cap.start();
++    assert.equal(typeof callbacks[key], 'function', 'precondition: native callback registered');
++
++    callbacks[key](new Error('device lost while recording'), null);
++    assert.equal(seen.length, 1, 'a listener still hears errors while the capture is live');
++
++    await cap.destroy(); // removes every listener
++    const realError = console.error; console.error = () => {};
++    try {
++      assert.doesNotThrow(() => callbacks[key](new Error('stream stopped by the platform'), null));
++    } finally { console.error = realError; }
++  });
++}

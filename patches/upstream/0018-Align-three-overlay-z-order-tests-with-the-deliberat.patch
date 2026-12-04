@@ -1,0 +1,62 @@
+From 6c6ade06472fa45d5d631f5017c8bae5fbbed436 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:25:03 -0500
+Subject: [PATCH 018/130] Align three overlay z-order tests with the deliberate
+ 'floating' win32 level
+
+---
+ electron/audio/__tests__/OpacityShieldRecovery.test.mjs       | 4 ++--
+ .../OverlayContentProtectionFollowsUndetectable.test.mjs      | 4 ++--
+ electron/services/__tests__/ShortcutRestoreDisplay.test.mjs   | 2 +-
+ 3 files changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/electron/audio/__tests__/OpacityShieldRecovery.test.mjs b/electron/audio/__tests__/OpacityShieldRecovery.test.mjs
+index a804ec09..7471dbf4 100644
+--- a/electron/audio/__tests__/OpacityShieldRecovery.test.mjs
++++ b/electron/audio/__tests__/OpacityShieldRecovery.test.mjs
+@@ -63,11 +63,11 @@ test('minimize and close finish a pending opacity shield', () => {
+     ['launcher', 'opacity', 1],
+     ['overlay', 'opacity', 1],
+     ['pill', 'opacity', 1],
+-    ['overlay', 'alwaysOnTop', true, 'screen-saver'],
++    ['overlay', 'alwaysOnTop', true, 'floating'],
+     ['launcher', 'opacity', 1],
+     ['overlay', 'opacity', 1],
+     ['pill', 'opacity', 1],
+-    ['overlay', 'alwaysOnTop', true, 'screen-saver'],
++    ['overlay', 'alwaysOnTop', true, 'floating'],
+   ]);
+ });
+ 
+diff --git a/electron/audio/__tests__/OverlayContentProtectionFollowsUndetectable.test.mjs b/electron/audio/__tests__/OverlayContentProtectionFollowsUndetectable.test.mjs
+index 51c2eaae..657980b8 100644
+--- a/electron/audio/__tests__/OverlayContentProtectionFollowsUndetectable.test.mjs
++++ b/electron/audio/__tests__/OverlayContentProtectionFollowsUndetectable.test.mjs
+@@ -254,12 +254,12 @@ test('the non-shielded show branch keeps the win32 z-order re-assert', () => {
+     // setAlwaysOnTop for it. PR #509 deleted this call on the premise that
+     // "Windows always takes the shielded branch" — true only while ungated.
+     const reasserts = switchToOverlayBody.match(
+-        /setAlwaysOnTop\s*\(\s*true\s*,\s*'screen-saver'\s*\)/g,
++        /setAlwaysOnTop\s*\(\s*true\s*,\s*'floating'\s*\)/g,
+     );
+     assert.equal(
+         reasserts?.length ?? 0,
+         2,
+-        `BUG: switchToOverlay has ${reasserts?.length ?? 0} \`setAlwaysOnTop(true, 'screen-saver')\` ` +
++        `BUG: switchToOverlay has ${reasserts?.length ?? 0} \`setAlwaysOnTop(true, 'floating')\` ` +
+         `call(s), expected 2 — one in the shield's un-shield timer and one in the non-shielded ` +
+         `branch, which win32 now reaches whenever undetectable mode is off. Without the second, ` +
+         `the overlay can land demoted behind the meeting window on Windows (issue #136).`,
+diff --git a/electron/services/__tests__/ShortcutRestoreDisplay.test.mjs b/electron/services/__tests__/ShortcutRestoreDisplay.test.mjs
+index 06b9a31b..5e98c80b 100644
+--- a/electron/services/__tests__/ShortcutRestoreDisplay.test.mjs
++++ b/electron/services/__tests__/ShortcutRestoreDisplay.test.mjs
+@@ -259,7 +259,7 @@ test(`overlay stays centered through the real show path after width and height l
+   // it, because it activates the app and steals focus.
+   const onTop = calls.filter(call => call[0] === 'always-on-top');
+   if (platform === 'win32') {
+-    assert.deepEqual(onTop, [['always-on-top', true, 'screen-saver']]);
++    assert.deepEqual(onTop, [['always-on-top', true, 'floating']]);
+     assert.ok(calls.indexOf(onTop[0]) < calls.findLastIndex(call => call[0] === 'native-show'));
+   } else {
+     assert.deepEqual(onTop, []);

@@ -1,0 +1,23 @@
+From 42d1196e1f0a8d8aecdc8eb026494a719d4c08fd Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:27:13 -0500
+Subject: [PATCH 084/130] Test: CustomButtons pin includes copyExamAnswerText
+ between the flush and the recap send
+
+---
+ electron/llm/__tests__/CustomButtons2026_10_30.test.mjs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/electron/llm/__tests__/CustomButtons2026_10_30.test.mjs b/electron/llm/__tests__/CustomButtons2026_10_30.test.mjs
+index c253418a..c1a4fc1e 100644
+--- a/electron/llm/__tests__/CustomButtons2026_10_30.test.mjs
++++ b/electron/llm/__tests__/CustomButtons2026_10_30.test.mjs
+@@ -256,7 +256,7 @@ describe('the engine runs a button on the press, like Define', () => {
+   test('main shows it in Recap\'s card and the manager forwards both events', () => {
+     const main = read('electron/main.ts');
+     assert.match(main, /on\('custom_button_token', \(token: string\) => \{\s*queueBatch\('recap', \{ token \}\);/);
+-    assert.match(main, /on\('custom_button', \(text: string\) => \{\s*flushBatchesBeforeFinal\(\);\s*this\.sendToWindow\(answerWindow\(\), 'intelligence-recap', \{ summary: text \}\)/);
++    assert.match(main, /on\('custom_button', \(text: string\) => \{\s*flushBatchesBeforeFinal\(\);\s*this\.copyExamAnswerText\(text\);\s*this\.sendToWindow\(answerWindow\(\), 'intelligence-recap', \{ summary: text \}\)/);
+     assert.match(read('electron/IntelligenceManager.ts'), /'custom_button', 'custom_button_token',/);
+   });
+ 

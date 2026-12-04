@@ -1,0 +1,25 @@
+From 54fddec173c4ee1fe53859ce7b6cd01b091c8a40 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:12:39 -0500
+Subject: [PATCH 065/130] DirectAssistIpcBridge pin: the two relay fallbacks
+ carry their sentence through brandText()
+
+---
+ .../__tests__/DirectAssistIpcBridge2026_08_29.test.mjs        | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/electron/services/__tests__/DirectAssistIpcBridge2026_08_29.test.mjs b/electron/services/__tests__/DirectAssistIpcBridge2026_08_29.test.mjs
+index 4e322822..20bdfe2e 100644
+--- a/electron/services/__tests__/DirectAssistIpcBridge2026_08_29.test.mjs
++++ b/electron/services/__tests__/DirectAssistIpcBridge2026_08_29.test.mjs
+@@ -101,7 +101,9 @@ test('a relay fault is reported as OUR fault, never as the provider returning no
+   // ordering violation, or the service ending without a terminal event). They
+   // used to send INCOMPLETE_STREAM, which the overlay words as "<provider>
+   // returned an empty answer" — blaming a provider for an app bug.
+-  const relayFallbacks = streamBlock.match(/error: directAssistError\(\s*'([A-Z_]+)',\s*'([^']+)'/g) || [];
++  // The sentence is wrapped in brandText() (undetectable mode says "The app", not "Natively"), so the
++  // pin reads through that wrapper instead of expecting a bare string literal.
++  const relayFallbacks = streamBlock.match(/error: directAssistError\(\s*'([A-Z_]+)',\s*brandText\('([^']+)'\)/g) || [];
+   assert.equal(relayFallbacks.length, 2, 'the two relay fallbacks are where they were');
+   for (const fallback of relayFallbacks) {
+     assert.match(fallback, /'INTERNAL_ERROR'/);

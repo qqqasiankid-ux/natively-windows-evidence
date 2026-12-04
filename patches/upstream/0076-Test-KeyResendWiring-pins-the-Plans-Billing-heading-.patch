@@ -1,0 +1,25 @@
+From 7cda677b535bad9e6c2ebe9455470eb0787a3720 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:25:55 -0500
+Subject: [PATCH 076/130] Test: KeyResendWiring pins the Plans & Billing
+ heading as the brandOrNeutral() call the source now holds
+
+---
+ .../services/__tests__/KeyResendWiring2026_11_12.test.mjs     | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/electron/services/__tests__/KeyResendWiring2026_11_12.test.mjs b/electron/services/__tests__/KeyResendWiring2026_11_12.test.mjs
+index 6fbf3bad..3361ba4f 100644
+--- a/electron/services/__tests__/KeyResendWiring2026_11_12.test.mjs
++++ b/electron/services/__tests__/KeyResendWiring2026_11_12.test.mjs
+@@ -35,7 +35,9 @@ test('preload exposes it and the renderer type matches', () => {
+ test('Plans & Billing shows the help only while no key is saved, and only when asked', () => {
+   // "Lost your key?" sits in the card's heading row, the pill right under it and
+   // above the key field, both gated; the Terms line no longer carries it.
+-  const heading = SETTINGS.indexOf('Activate with a Natively API key or a Natively Pro license.');
++  // The heading's product names go through brandOrNeutral (src/lib/brandLabel.ts), so the
++  // source holds the call, not the literal "Natively API" / "Natively Pro".
++  const heading = SETTINGS.indexOf("Activate with a {brandOrNeutral('Natively API', 'Managed API')} key or a {brandOrNeutral('Natively Pro', 'Pro')} license.");
+   const link = SETTINGS.search(/\{!isSaved && \(\s*<KeyResendLink ref=\{resendLinkRef\} open=\{resendOpen\}/);
+   const pill = SETTINGS.search(/\{!isSaved && \(\s*<KeyResendHelp\s+open=\{resendOpen\}/);
+   const field = SETTINGS.indexOf('className="natively-key-input', heading);

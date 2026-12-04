@@ -1,0 +1,58 @@
+From d5c7896524a67c84acbd1901b526c6c8c3249728 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 06:59:14 -0500
+Subject: [PATCH 118/130] Add Vexl 3.2.1 release notes
+
+---
+ docs/releases/vexl-3.2.1.md | 42 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 42 insertions(+)
+ create mode 100644 docs/releases/vexl-3.2.1.md
+
+diff --git a/docs/releases/vexl-3.2.1.md b/docs/releases/vexl-3.2.1.md
+new file mode 100644
+index 00000000..f3a81e08
+--- /dev/null
++++ b/docs/releases/vexl-3.2.1.md
+@@ -0,0 +1,42 @@
++# Vexl 3.2.1
++
++Vexl is the production identity of this release. The app presents as **Vexl**
++in the UI, Finder/Spotlight, the macOS DMG volume, the Windows shortcut and the
++docs. The executable, bundle name and helper names remain the stealth aliases
++(`corespeechd` / `audiodg`), and the bundle id is `ai.vexl.assistant`.
++
++## Highlights
++
++- **Stealth** — `NSWindow.sharingType = .none` / `WDA_EXCLUDEFROMCAPTURE`,
++  accessory (no Dock/Cmd-Tab) on macOS, `WS_EX_TOOLWINDOW` +
++  `WS_EX_NOACTIVATE` on Windows; sanitized process and window titles.
++- **Resilience** — display changes restore placement and re-assert capture
++  exclusion; a crashed renderer reloads and restores the meeting's answers from
++  the main process in ~100 ms.
++- **Token efficiency** — perceptual frame gate sends an unchanged screen once,
++  then zero times; adaptive JPEG downscale; per-meeting token budget.
++- **BYOK / privacy** — OpenAI, Anthropic, Gemini, OpenRouter, Ollama; keys in
++  the OS vault; remote telemetry opt-in; BYOK-only mode answers managed-backend
++  calls locally; Zod-validated IPC; reviewed outbound-host inventory.
++- **Setup** — first-run welcome offers “Use my own API keys”; macOS DMG and
++  Windows NSIS/portable installers; `Scripts/verify-packaged-identity.mjs`
++  guards the stealth/brand split.
++
++## Compatibility
++
++- macOS 14+ (Apple Silicon and Intel), Windows 10 19041+ / Windows 11 x64.
++- Existing user data and stored keys survive the bundle-id change; macOS may
++  ask for screen/microphone permission once more.
++
++## Install
++
++- macOS: `Vexl` DMG (volume) containing `corespeechd.app`.
++- Windows: NSIS setup or portable `.exe`.
++
++## Known limits
++
++- Physical Windows results are produced by the CI matrix
++  (`test:capture:win`) and the Windows release workflow; they were not run on
++  this development checkout.
++- Kernel-level capture (capture cards, EDR/DLP, hypervisor recorders) is outside
++  any user-mode exclusion API.

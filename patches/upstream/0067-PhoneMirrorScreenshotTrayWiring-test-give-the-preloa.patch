@@ -1,0 +1,37 @@
+From 2135921699dfdb3bdbb8bc51b07dffc547f62228 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:13:52 -0500
+Subject: [PATCH 067/130] PhoneMirrorScreenshotTrayWiring test: give the
+ preload the file: page it loads in (origin gate reads window.location at
+ load); a throwing before() cancelled all 18
+
+---
+ .../PhoneMirrorScreenshotTrayWiring2026_09_27.test.mjs    | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/electron/services/__tests__/PhoneMirrorScreenshotTrayWiring2026_09_27.test.mjs b/electron/services/__tests__/PhoneMirrorScreenshotTrayWiring2026_09_27.test.mjs
+index dadda792..8b058663 100644
+--- a/electron/services/__tests__/PhoneMirrorScreenshotTrayWiring2026_09_27.test.mjs
++++ b/electron/services/__tests__/PhoneMirrorScreenshotTrayWiring2026_09_27.test.mjs
+@@ -31,7 +31,7 @@ import path from 'node:path';
+ import fs from 'node:fs';
+ import os from 'node:os';
+ import http from 'node:http';
+-import { fileURLToPath } from 'node:url';
++import { fileURLToPath, pathToFileURL } from 'node:url';
+ 
+ const require = createRequire(import.meta.url);
+ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+@@ -167,7 +167,11 @@ before(async () => {
+   // Registration reaches every handler this file needs before the app-lifecycle
+   // wiring at the end, which these stubs cannot satisfy.
+   try { ipc.initializeIpcHandlers(appState); } catch { /* lifecycle wiring only */ }
+-  require(PRELOAD_BUNDLE);
++  // The preload exposes electronAPI only to an app page (isAppPreloadOrigin: file:, data:, localhost), reading
++  // window.location.href once at load; plain Node has no window, so the load threw and every test below was
++  // "cancelled" by this hook. A packaged overlay is a file: page. Removed again: nothing else may see a window.
++  globalThis.window = { location: { href: pathToFileURL(path.join(ROOT, 'dist/index.html')).href } };
++  try { require(PRELOAD_BUNDLE); } finally { delete globalThis.window; }
+   assert.ok(exposed, 'the preload exposed electronAPI');
+ 
+   const info = await invokeHandlers.get('phone-mirror:enable')({}, false);

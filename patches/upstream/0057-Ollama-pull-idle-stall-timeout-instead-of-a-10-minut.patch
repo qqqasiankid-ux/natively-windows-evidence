@@ -1,0 +1,177 @@
+From 78a45bccf94f2fd7c2c0559e658f0ba72f47608f Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 14:45:17 -0500
+Subject: [PATCH 057/130] Ollama pull: idle (stall) timeout instead of a
+ 10-minute wall-clock cap; a silent pull ends in OllamaPullStalledError, a
+ progressing slow pull is no longer cut off
+
+---
+ electron/rag/OllamaBootstrap.ts               | 41 +++++----
+ .../OllamaPullIdleTimeout2026_12_03.test.mjs  | 84 +++++++++++++++++++
+ 2 files changed, 110 insertions(+), 15 deletions(-)
+ create mode 100644 electron/rag/__tests__/OllamaPullIdleTimeout2026_12_03.test.mjs
+
+diff --git a/electron/rag/OllamaBootstrap.ts b/electron/rag/OllamaBootstrap.ts
+index 8d98edc6..a0d1d446 100644
+--- a/electron/rag/OllamaBootstrap.ts
++++ b/electron/rag/OllamaBootstrap.ts
+@@ -1,6 +1,22 @@
+ import { spawn } from 'child_process';
+ import { resolveOllamaExecutable } from '../services/ollamaExecutable';
+ import { DatabaseManager } from '../db/DatabaseManager';
++import { idleWatchdog } from '../audio/whisper/parakeet/downloadFiles';
++
++/**
++ * Silence for this long ends a pull. Not a cap on the pull: `ollama pull` is
++ * resumable and a slow link legitimately needs longer than any fixed total.
++ * Generous because Ollama is quiet while it verifies a layer's sha256.
++ */
++const PULL_IDLE_TIMEOUT_MS = 120_000;
++
++/** The pull went silent for the idle window. Partial layers stay on disk; the next pull resumes. */
++export class OllamaPullStalledError extends Error {
++  constructor(message: string) {
++    super(message);
++    this.name = 'OllamaPullStalledError';
++  }
++}
+ 
+ export class OllamaBootstrap {
+   private baseUrl: string;
+@@ -101,20 +117,11 @@ export class OllamaBootstrap {
+     onProgress: (status: string, percent: number) => void,
+     signal?: AbortSignal
+   ): Promise<void> {
+-    // FIX (P1-3): Wrap with a hard timeout so a stalled Ollama HTTP stream
+-    // doesn't hang the caller indefinitely.
+-    const timeoutController = new AbortController();
+-    const timeoutId = setTimeout(() => timeoutController.abort(), 10 * 60 * 1000); // 10 min
+-
+-    // Merge external signal with our timeout signal
+-    const effectiveSignal = (() => {
+-      if (!signal) return timeoutController.signal;
+-      const merged = new AbortController();
+-      const abort = () => merged.abort();
+-      signal.addEventListener('abort', abort, { once: true });
+-      timeoutController.signal.addEventListener('abort', abort, { once: true });
+-      return merged.signal;
+-    })();
++    // A stalled Ollama HTTP stream must not hang the caller, but a slow pull
++    // that keeps reporting must not be cut off either: idle timeout, re-armed
++    // by every chunk, instead of a wall-clock cap.
++    const idle = idleWatchdog(PULL_IDLE_TIMEOUT_MS);
++    const effectiveSignal = signal ? AbortSignal.any([signal, idle.signal]) : idle.signal;
+ 
+     try {
+       const res = await fetch(`${this.baseUrl}/api/pull`, {
+@@ -133,6 +140,7 @@ export class OllamaBootstrap {
+         while (true) {
+           const { done, value } = await reader.read();
+           if (done) break;
++          idle.touch();
+ 
+           const lines = decoder.decode(value).split('\n').filter(Boolean);
+ 
+@@ -155,8 +163,11 @@ export class OllamaBootstrap {
+         // the underlying connection from being held open indefinitely.
+         reader.cancel().catch(() => { /* ignore cancel errors */ });
+       }
++    } catch (e) {
++      if (idle.signal.aborted && !signal?.aborted) throw new OllamaPullStalledError(`Ollama pull stalled: ${(idle.signal.reason as Error)?.message ?? 'no data'}`);
++      throw e;
+     } finally {
+-      clearTimeout(timeoutId);
++      idle.stop();
+     }
+   }
+ 
+diff --git a/electron/rag/__tests__/OllamaPullIdleTimeout2026_12_03.test.mjs b/electron/rag/__tests__/OllamaPullIdleTimeout2026_12_03.test.mjs
+new file mode 100644
+index 00000000..8f6c1389
+--- /dev/null
++++ b/electron/rag/__tests__/OllamaPullIdleTimeout2026_12_03.test.mjs
+@@ -0,0 +1,84 @@
++// OllamaBootstrap.pullModel had a hard 10-minute wall-clock cap. `ollama pull`
++// is resumable but only per aborted run: a 1 GB embedding model on a 1 MB/s link
++// needs ~17 minutes, so the cap cut a healthy, progressing pull every time and
++// the user never got the model. Now only silence ends a pull: no event for the
++// idle window aborts it with a typed error (the partial layers stay on disk for
++// the next attempt); a user cancel stays a cancel.
++//
++// A node:http server on 127.0.0.1 plays the Ollama daemon (NDJSON progress).
++// Timers are driven by node:test's mock clock.
++//
++// Run with: NATIVELY_CORE_SMOKE=1 node scripts/build-electron.js && node --test electron/rag/__tests__/OllamaPullIdleTimeout2026_12_03.test.mjs
++import { test, mock, after } from 'node:test';
++import assert from 'node:assert/strict';
++import http from 'node:http';
++import path from 'node:path';
++import { fileURLToPath, pathToFileURL } from 'node:url';
++
++const __dirname = path.dirname(fileURLToPath(import.meta.url));
++const { OllamaBootstrap, OllamaPullStalledError } = await import(pathToFileURL(path.resolve(__dirname, '../../../dist-electron/electron/rag/OllamaBootstrap.js')).href);
++
++const realSetTimeout = globalThis.setTimeout;
++const sleep = (ms) => new Promise((r) => realSetTimeout(r, ms));
++const within = (ms, p) => Promise.race([p, sleep(ms).then(() => { throw new Error(`still pending after ${ms}ms`); })]);
++const waitFor = async (cond, what) => { for (let i = 0; i < 400 && !cond(); i++) await sleep(5); assert.ok(cond(), `timed out waiting for ${what}`); };
++
++let current = null; // the daemon's open /api/pull response
++let serverSawClose = false;
++const server = http.createServer((req, res) => {
++  serverSawClose = false;
++  res.on('close', () => { serverSawClose = true; });
++  res.writeHead(200, { 'content-type': 'application/x-ndjson' });
++  current = res;
++});
++await new Promise((r) => server.listen(0, '127.0.0.1', r));
++const base = `http://127.0.0.1:${server.address().port}`;
++after(async () => { current?.destroy(); server.closeAllConnections?.(); await new Promise((r) => server.close(r)); });
++
++const progress = (completed, total = 100) => current.write(`${JSON.stringify({ status: 'pulling abc', completed, total })}\n`);
++const MIN = 60_000;
++
++test('a slow pull that keeps reporting outlives the old 10-minute wall-clock cap', async () => {
++  const seen = [];
++  mock.timers.enable({ apis: ['setTimeout'] });
++  try {
++    const pull = new OllamaBootstrap(base).pullModel('m', (s, p) => seen.push(p)).then(() => 'done', (e) => e);
++    await waitFor(() => current, 'the request');
++    for (let pct = 10; pct <= 80; pct += 10) { // 12 minutes of mock time, an event every 90 s (inside the 120 s idle window)
++      progress(pct);
++      await waitFor(() => seen.includes(pct), `event ${pct}`);
++      mock.timers.tick(1.5 * MIN);
++    }
++    current.end(`${JSON.stringify({ status: 'success' })}\n`);
++    assert.equal(await within(3000, pull), 'done', 'a pull that is still progressing must not be cut off');
++  } finally { mock.timers.reset(); current = null; }
++});
++
++test('a pull that goes silent is aborted after the idle window with a typed error, and the connection is closed', async () => {
++  const seen = [];
++  mock.timers.enable({ apis: ['setTimeout'] });
++  try {
++    const pull = new OllamaBootstrap(base).pullModel('m', (s, p) => seen.push(p)).then(() => 'resolved', (e) => e);
++    await waitFor(() => current, 'the request');
++    progress(5);
++    await waitFor(() => seen.includes(5), 'the first event');
++    mock.timers.tick(3 * MIN); // then silence
++    const outcome = await within(3000, pull);
++    assert.ok(outcome instanceof OllamaPullStalledError, `expected OllamaPullStalledError, got ${outcome}`);
++    assert.equal(outcome.name, 'OllamaPullStalledError');
++    assert.match(outcome.message, /no data/i);
++    await waitFor(() => serverSawClose, 'the daemon to see the connection close');
++  } finally { mock.timers.reset(); current = null; }
++});
++
++test('a user cancel stays a cancel, not a stall', async () => {
++  const user = new AbortController();
++  const pull = new OllamaBootstrap(base).pullModel('m', () => {}, user.signal).then(() => 'resolved', (e) => e);
++  await waitFor(() => current, 'the request');
++  progress(1);
++  user.abort();
++  const outcome = await within(3000, pull);
++  assert.ok(outcome instanceof Error && !(outcome instanceof OllamaPullStalledError), `unexpected: ${outcome}`);
++  assert.match(String(outcome.name), /Abort/);
++  current = null;
++});

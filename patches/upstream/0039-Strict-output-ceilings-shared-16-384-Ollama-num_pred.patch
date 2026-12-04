@@ -1,0 +1,315 @@
+From b4bdc883f54722d9924d78e62c85b9d00e884ecb Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:48:47 -0500
+Subject: [PATCH 039/130] Strict output ceilings (shared 16,384; Ollama
+ num_predict 8,192), Ollama gets the 1536px JPEG, LLM retries get jitter +
+ Retry-After and no wait after the last attempt; fatal exit stops Hindsight
+ and zeroes frames
+
+---
+ electron/LLMHelper.ts                         | 35 +++++++++++++++----
+ .../OllamaTierNumPredict2026_07_05.test.mjs   | 16 ++++++---
+ electron/main.ts                              |  6 ++++
+ .../AgentRouterWire2026_09_30.test.mjs        |  6 ++--
+ .../OllamaLocalVision2026_10_01.test.mjs      | 19 +++++++---
+ ...utCapsAndClaudeSampling2026_09_30.test.mjs | 20 +++++------
+ 6 files changed, 73 insertions(+), 29 deletions(-)
+
+diff --git a/electron/LLMHelper.ts b/electron/LLMHelper.ts
+index 900b8a66..bf720ff5 100644
+--- a/electron/LLMHelper.ts
++++ b/electron/LLMHelper.ts
+@@ -5,6 +5,7 @@ import OpenAI from "openai"
+ import Anthropic from "@anthropic-ai/sdk"
+ import fs from "./services/screen/imageFs" // fs, except captured frames are read from memory (volatileImages.ts)
+ import { readImageHeader } from "./services/screen/volatileImages"
++import { backoffDelayMs, parseRetryAfterMs } from "./utils/retry"
+ import os from "os"
+ import path from "path"
+ import { createHash, randomUUID } from "crypto"
+@@ -433,7 +434,15 @@ const NINEROUTER_THINKING_LEVELS: readonly string[] = [
+ ]
+ /** The SDK's own reasoning_effort type, widened to admit 9Router's 'none'. */
+ type ReasoningEffortValue = NonNullable<OpenAI.ChatCompletionCreateParams['reasoning_effort']> | 'none'
+-const MAX_OUTPUT_TOKENS = 65536
++/**
++ * The ONE per-call output ceiling (max_tokens / max_completion_tokens / maxOutputTokens / num_predict).
++ * Was 65,536; measured live answers top out around 630 tokens (2,530 chars) and the live stream is
++ * cut at 48,000 chars (~12k tokens) anyway, so 65,536 only ever paid for a runaway generation
++ * (and reasoning tokens bill against it). 16,384 keeps ~4x headroom over the stream cut.
++ */
++const MAX_OUTPUT_TOKENS = 16384
++/** Ollama has no provider-side ceiling of its own: a looping local model runs until the 120 s abort. */
++const OLLAMA_DEFAULT_NUM_PREDICT = 8192
+ const CLAUDE_MAX_OUTPUT_TOKENS = 64000
+ 
+ // ── Interactive-path connect timeout (REPORT_TO_CHATGPT §21 L1) ──────────────
+@@ -3583,8 +3592,8 @@ export class LLMHelper {
+         const encoded: string[] = [];
+         for (const path of imagePaths) {
+           try {
+-            const imageData = await fs.promises.readFile(path);
+-            try { encoded.push(imageData.toString("base64")); } finally { imageData.fill(0); }
++            // Same 1536 px JPEG every other built-in adapter sends, not the raw (Retina-size) PNG.
++            encoded.push((await this.processImage(path)).data);
+           } catch (e) {
+             console.warn("[LLMHelper] callOllama: failed to read image, skipping:", path, e);
+           }
+@@ -4096,6 +4105,13 @@ export class LLMHelper {
+     return !!c && c.openUntil > Date.now();
+   }
+ 
++  /** An SDK error's Retry-After header, whichever shape its `headers` has (plain object or Headers). */
++  private static retryAfterHeader(e: any): string | undefined {
++    const h = e?.headers;
++    if (!h) return undefined;
++    try { return typeof h.get === 'function' ? h.get('retry-after') ?? undefined : h['retry-after']; } catch { return undefined; }
++  }
++
+   private async withRetry<T>(fn: () => Promise<T>, retries = 3, circuitKey?: string): Promise<T> {
+     // Fast-fail when this model's breaker is OPEN — no wasted backoff; let the
+     // caller's provider rotation fall through to the next (faster) provider.
+@@ -4137,9 +4153,14 @@ export class LLMHelper {
+           this.rateLimitCircuit.set(circuitKey, c);
+         }
+ 
++        // Out of attempts: fail now rather than sleeping first.
++        if (i + 1 >= retries) break;
++        // The server's own Retry-After wins (bounded); otherwise exponential backoff with jitter,
++        // so parallel callers (answer + record, two windows) do not retry in lockstep.
++        const hinted = parseRetryAfterMs(LLMHelper.retryAfterHeader(e));
++        delay = hinted !== undefined ? Math.min(hinted, 8000) : backoffDelayMs(i, 400, 3200);
+         console.warn(`[LLMHelper] Transient error (${status || msg.slice(0, 40)}). Retrying in ${delay}ms...`);
+         await new Promise(r => setTimeout(r, delay));
+-        delay *= 2;
+       }
+     }
+     throw new Error("Model busy, try again");
+@@ -13564,8 +13585,8 @@ let isMultimodal = !!(imagePaths?.length);
+       const encoded: string[] = [];
+       for (const p of imagePaths) {
+         try {
+-          const data = await fs.promises.readFile(p);
+-          try { encoded.push(data.toString("base64")); } finally { data.fill(0); }
++          // Same 1536 px JPEG every other built-in adapter sends, not the raw (Retina-size) PNG.
++          encoded.push((await this.processImage(p)).data);
+         } catch (e) {
+           if (strictErrors) {
+             throw new DirectAssistError('INVALID_ATTACHMENT', 'The image attachment could not be read.');
+@@ -13619,7 +13640,7 @@ let isMultimodal = !!(imagePaths?.length);
+           // Modelfiles or those running tiny models that need bounding).
+           num_predict: process.env.OLLAMA_MAX_OUTPUT_TOKENS
+             ? Number(process.env.OLLAMA_MAX_OUTPUT_TOKENS)
+-            : undefined,
++            : OLLAMA_DEFAULT_NUM_PREDICT,
+           // The window the prompt was trimmed to. Without it Ollama uses its
+           // 4096-token default and drops the start of a longer prompt (the
+           // system prompt) silently. The prewarm goes through here too, so the
+diff --git a/electron/llm/__tests__/OllamaTierNumPredict2026_07_05.test.mjs b/electron/llm/__tests__/OllamaTierNumPredict2026_07_05.test.mjs
+index 69411a19..b1afa1a6 100644
+--- a/electron/llm/__tests__/OllamaTierNumPredict2026_07_05.test.mjs
++++ b/electron/llm/__tests__/OllamaTierNumPredict2026_07_05.test.mjs
+@@ -12,6 +12,7 @@
+ import { test, describe } from 'node:test';
+ import assert from 'node:assert/strict';
+ import path from 'node:path';
++import fs from 'node:fs';
+ import { fileURLToPath, pathToFileURL } from 'node:url';
+ 
+ const __dirname = path.dirname(fileURLToPath(import.meta.url));
+@@ -166,11 +167,12 @@ describe('selectPromptTier — prompt sizing', () => {
+   });
+ });
+ 
+-describe('Ollama output cap — UNCAPPED for all models (env-var escape hatch only)', () => {
++describe('Ollama output cap — one generous default for all models (8,192; env-var override)', () => {
+   // The previous 180-token num_predict cap (sub-7B → 800 → was the user-reported
+-  // truncation cause) is now fully removed. streamWithOllama sends num_predict:
+-  // undefined → field is omitted → Ollama uses its server-side default (unlimited
+-  // in 0.5.0+) → model runs until EOS. Bounded by the live-deadline harness:
++  // truncation cause) stays removed. streamWithOllama sends ONE ceiling for every
++  // model, OLLAMA_DEFAULT_NUM_PREDICT = 8,192 (≈13x the largest real answer, so no
++  // truncation), because "unlimited" let a looping local model run until the
++  // 120 s abort. Also bounded by the live-deadline harness:
+   // 30s first-useful cap (LIVE_LOCAL_FIRST_USEFUL_TIMEOUT_MS), 8s inter-token
+   // stall guard, and 120s hard fetch ceiling.
+ 
+@@ -189,7 +191,7 @@ describe('Ollama output cap — UNCAPPED for all models (env-var escape hatch on
+       STALL: 8000,                    // LIVE_INTER_TOKEN_STALL_MS
+     };
+     // All timeouts are in MILLISECONDS. A num_predict value would be in TOKENS.
+-    // The contract is: timeouts gate the stream; num_predict is uncapped by default.
++    // The contract is: timeouts gate the stream; num_predict has one generous ceiling.
+     for (const [name, value] of Object.entries(constants)) {
+       assert.ok(value > 1000, `${name}=${value}ms is a sensible time-based gate`);
+     }
+@@ -204,6 +206,10 @@ describe('Ollama output cap — UNCAPPED for all models (env-var escape hatch on
+     try {
+       delete process.env.OLLAMA_MAX_OUTPUT_TOKENS;
+       assert.equal(process.env.OLLAMA_MAX_OUTPUT_TOKENS, undefined);
++      // Source pin: unset -> the 8,192 default (never undefined / unlimited); set -> the number.
++      const src = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../LLMHelper.ts'), 'utf8');
++      assert.match(src, /const OLLAMA_DEFAULT_NUM_PREDICT = 8192/);
++      assert.match(src, /num_predict: process\.env\.OLLAMA_MAX_OUTPUT_TOKENS\s*\?\s*Number\(process\.env\.OLLAMA_MAX_OUTPUT_TOKENS\)\s*:\s*OLLAMA_DEFAULT_NUM_PREDICT/);
+       process.env.OLLAMA_MAX_OUTPUT_TOKENS = '4096';
+       assert.equal(Number(process.env.OLLAMA_MAX_OUTPUT_TOKENS), 4096);
+     } finally {
+diff --git a/electron/main.ts b/electron/main.ts
+index 0c30b900..3a6087db 100644
+--- a/electron/main.ts
++++ b/electron/main.ts
+@@ -603,6 +603,12 @@ function terminateAfterFatalError(reason: string, exitCode: number, error?: unkn
+     _fatalMainProcess = new FatalMainProcessCoordinator({
+       closeDatabase: (why) => emergencyCloseDatabase(why),
+       exit: (code) => {
++        // app.exit() skips will-quit, which is where the app-managed Hindsight server
++        // (a Python + Postgres process tree) is normally stopped: a fatal exit would
++        // orphan it on macOS and Windows. Never let that block the exit.
++        try { require('./services/HindsightManager').HindsightManager.getInstance().stopSync(); } catch { /* best-effort */ }
++        // Frames are in-memory only (screen/volatileImages.ts): zero them before the process goes.
++        try { wipeAllVolatileImages(); } catch { /* best-effort */ }
+         // Lazy-require: `app` may not exist pre-whenReady or under
+         // ELECTRON_RUN_AS_NODE in a test harness.
+         try {
+diff --git a/electron/services/__tests__/AgentRouterWire2026_09_30.test.mjs b/electron/services/__tests__/AgentRouterWire2026_09_30.test.mjs
+index 00726154..dd837efd 100644
+--- a/electron/services/__tests__/AgentRouterWire2026_09_30.test.mjs
++++ b/electron/services/__tests__/AgentRouterWire2026_09_30.test.mjs
+@@ -216,7 +216,7 @@ describe('Responses API (GPT)', () => {
+     await collect(h.streamWithAgentRouter('q', 'SYS')).catch(() => {}); // the replay 402s; the body is what matters
+     const r = lastRequest();
+     assert.equal(r.body.model, 'gpt-6-astra');
+-    assert.equal(r.body.max_output_tokens, 65536, 'getOpenAiMaxOutput: gpt-6 caps at 128000, the app requests its shared 65,536 ceiling');
++    assert.equal(r.body.max_output_tokens, 16384, 'getOpenAiMaxOutput: gpt-6 caps at 128000, the app requests its shared 16,384 ceiling');
+     assert.deepEqual(r.body.reasoning, { effort: 'none' }, 'accepted live on 2026-10-28; the first word is the product');
+     assert.equal(r.body.max_completion_tokens, undefined);
+     assert.equal(r.body.temperature, undefined, 'reasoning models 400 on non-default sampling');
+@@ -375,7 +375,7 @@ describe('Anthropic Messages (Claude and DeepSeek)', () => {
+     assert.equal(r.body.model, 'claude-opus-5');
+     assert.equal(r.body.stream, true);
+     assert.equal(r.body.system, 'SYS', 'a plain string, no cache_control blocks');
+-    assert.equal(r.body.max_tokens, 65536, 'getClaudeMaxOutput: Opus 5 allows 128K, held to the shared 65,536 ceiling');
++    assert.equal(r.body.max_tokens, 16384, 'getClaudeMaxOutput: Opus 5 allows 128K, held to the shared 16,384 ceiling');
+     assert.equal(r.body.temperature, undefined, 'Opus 5 400s on any temperature (claudeAcceptsSamplingParams)');
+     assert.deepEqual(r.body.thinking, { type: 'disabled' }, 'extended thinking off, as the native Claude rung sends');
+   });
+@@ -390,7 +390,7 @@ describe('Anthropic Messages (Claude and DeepSeek)', () => {
+     const r = lastRequest();
+     assert.equal(r.path, '/v1/messages');
+     assert.equal(r.body.model, 'deepseek-v4-flash');
+-    assert.equal(r.body.max_tokens, 65536, 'getDeepseekMaxOutput: 393,216 real, held to the shared 65,536 ceiling');
++    assert.equal(r.body.max_tokens, 16384, 'getDeepseekMaxOutput: 393,216 real, held to the shared 16,384 ceiling');
+     assert.equal(r.body.temperature, 0.2);
+     assert.deepEqual(r.body.thinking, { type: 'disabled' });
+     assert.equal(r.body.seed, undefined, 'the Anthropic API has no seed');
+diff --git a/electron/services/__tests__/OllamaLocalVision2026_10_01.test.mjs b/electron/services/__tests__/OllamaLocalVision2026_10_01.test.mjs
+index 96679307..4c5fd25f 100644
+--- a/electron/services/__tests__/OllamaLocalVision2026_10_01.test.mjs
++++ b/electron/services/__tests__/OllamaLocalVision2026_10_01.test.mjs
+@@ -29,6 +29,17 @@ const { renderDigitsPng } = require(dist('llm/visionTestImage.js'));
+ const { VisionCapabilityStore, __setVisionCapabilityStore } = require(dist('llm/visionCapabilityStore.js'));
+ isolateSingletons();
+ 
++/**
++ * Ollama gets the SAME downscaled JPEG every built-in adapter sends (LLMHelper.processImage), not the raw frame:
++ * a Retina PNG costs a local model compute (and a remote daemon bandwidth) for pixels it resamples away.
++ */
++function assertSentAsScreenJpeg(images) {
++  assert.ok(Array.isArray(images) && images.length === 1, 'exactly one image');
++  assert.equal(typeof images[0], 'string');
++  assert.ok(images[0].startsWith('/9j/'), 'a JPEG (base64 of FF D8 FF)');
++  assert.ok(images[0].length > 100);
++}
++
+ // ── 1. Keep on device, and a denied screenshots scope ────────────────────────
+ 
+ describe('"Keep screenshots on this device": the screenshot goes to the Ollama model that reads images', () => {
+@@ -47,7 +58,7 @@ describe('"Keep screenshots on this device": the screenshot goes to the Ollama m
+     const chat = ollama.chats();
+     assert.equal(chat.length, 1);
+     assert.equal(chat[0].body.model, 'llava:7b', 'the model the check found must be the model the image is sent to');
+-    assert.deepEqual(chat[0].body.messages.at(-1).images, [pngBase64]);
++    assertSentAsScreenJpeg(chat[0].body.messages.at(-1).images);
+     assert.deepEqual(h.cloud, [], 'nothing cloud');
+     assert.equal(h.ollamaModel, 'qwen2.5:4b', 'the selected text model is not replaced by the vision model');
+   });
+@@ -114,7 +125,7 @@ describe('an Ollama on ANOTHER machine (OLLAMA_URL)', () => {
+     const chat = ollama.chats();
+     assert.equal(chat.length, 1);
+     assert.equal(chat[0].body.model, 'bakllava:latest');
+-    assert.deepEqual(chat[0].body.messages.at(-1).images, [pngBase64]);
++    assertSentAsScreenJpeg(chat[0].body.messages.at(-1).images);
+     assert.equal(await h.scopeFallbackAvailable(true), true, 'the indicator answers as it did before');
+   });
+   test('the old rule judged the selected model by its NAME, and still does for a remote daemon', async () => {
+@@ -196,7 +207,7 @@ describe('screenshots scope denied, Ollama selected', () => {
+     const chat = ollama.chats();
+     assert.equal(chat.length, 1);
+     assert.equal(chat[0].body.model, 'llava:7b');
+-    assert.deepEqual(chat[0].body.messages.at(-1).images, [pngBase64]);
++    assertSentAsScreenJpeg(chat[0].body.messages.at(-1).images);
+     assert.deepEqual(h.cloud, []);
+   });
+ });
+@@ -269,7 +280,7 @@ describe('runVisionRequest("ollama"): the record request, on the wire', () => {
+     assert.equal(await h.runVisionRequest('ollama', 'What is on the screen?', SYSTEM, png, {}), 'A terminal with a build error.');
+     const [chat] = ollama.chats();
+     assert.equal(chat.body.model, 'llava:7b');
+-    assert.deepEqual(chat.body.messages.at(-1).images, [pngBase64]);
++    assertSentAsScreenJpeg(chat.body.messages.at(-1).images);
+     assert.equal(chat.body.messages[0].content, SYSTEM);
+     assert.equal(h.ollamaModel, 'qwen2.5:4b');
+   });
+diff --git a/electron/services/__tests__/OutputCapsAndClaudeSampling2026_09_30.test.mjs b/electron/services/__tests__/OutputCapsAndClaudeSampling2026_09_30.test.mjs
+index 96ded7b7..e6742c89 100644
+--- a/electron/services/__tests__/OutputCapsAndClaudeSampling2026_09_30.test.mjs
++++ b/electron/services/__tests__/OutputCapsAndClaudeSampling2026_09_30.test.mjs
+@@ -68,20 +68,20 @@ describe('which Claude models take temperature', () => {
+ describe('output caps', () => {
+   const h = Object.create(LLMHelper.prototype);
+ 
+-  test('DeepSeek: its real 393,216 held to the shared 65,536 ceiling', () => {
+-    assert.equal(h.getDeepseekMaxOutput('deepseek-flash'), 65536);
++  test('DeepSeek: its real 393,216 held to the shared 16,384 ceiling', () => {
++    assert.equal(h.getDeepseekMaxOutput('deepseek-flash'), 16384);
+   });
+ 
+   test('Claude 5 families were at 8192 for want of a table entry; now the ceiling', () => {
+     for (const id of ['claude-opus-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-1']) {
+-      assert.equal(h.getClaudeMaxOutput(id), 65536, id);
++      assert.equal(h.getClaudeMaxOutput(id), 16384, id);
+     }
+-    assert.equal(h.getClaudeMaxOutput('claude-opus-4-8'), 65536, 'real 128K, held to the ceiling');
++    assert.equal(h.getClaudeMaxOutput('claude-opus-4-8'), 16384, 'real 128K, held to the ceiling');
+   });
+ 
+-  test('models whose own limit is below the ceiling keep it', () => {
+-    assert.equal(h.getClaudeMaxOutput('claude-haiku-4-5'), 64000);
+-    assert.equal(h.getClaudeMaxOutput('claude-opus-4-1'), 32000);
++  test('models whose own limit is below the ceiling keep it; the shared ceiling holds the rest', () => {
++    assert.equal(h.getClaudeMaxOutput('claude-haiku-4-5'), 16384, 'real 64K, held to the ceiling');
++    assert.equal(h.getClaudeMaxOutput('claude-opus-4-1'), 16384, 'real 32K, held to the ceiling');
+     assert.equal(h.getClaudeMaxOutput('claude-3-5-sonnet-20241022'), 8192);
+     assert.equal(h.getClaudeMaxOutput('some-unknown-claude-proxy'), 8192, 'unknown stays conservative');
+   });
+@@ -128,10 +128,10 @@ describe('native streamWithClaude on the wire', () => {
+     return bodies[bodies.length - 1];
+   }
+ 
+-  test('Opus 5: no temperature, the 65,536 cap, thinking off', async () => {
++  test('Opus 5: no temperature, the 16,384 cap, thinking off', async () => {
+     const b = await send('claude-opus-5');
+     assert.equal(b.temperature, undefined);
+-    assert.equal(b.max_tokens, 65536);
++    assert.equal(b.max_tokens, 16384);
+     assert.deepEqual(b.thinking, { type: 'disabled' });
+   });
+ 
+@@ -142,6 +142,6 @@ describe('native streamWithClaude on the wire', () => {
+   test('Sonnet 4.6 still gets the low interactive temperature', async () => {
+     const b = await send('claude-sonnet-4-6');
+     assert.equal(b.temperature, 0.2);
+-    assert.equal(b.max_tokens, 64000);
++    assert.equal(b.max_tokens, 16384, 'real 64K, held to the shared ceiling');
+   });
+ });

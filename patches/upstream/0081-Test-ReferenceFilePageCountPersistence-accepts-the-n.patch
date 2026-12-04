@@ -1,0 +1,24 @@
+From 48dee957206e4ce777e46701367add2bc3f44d5f Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:26:47 -0500
+Subject: [PATCH 081/130] Test: ReferenceFilePageCountPersistence accepts the
+ non-null assertion on this.db!.pragma in the migration (now run inside
+ migrationTransaction)
+
+---
+ .../__tests__/ReferenceFilePageCountPersistence.test.mjs        | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/electron/services/__tests__/ReferenceFilePageCountPersistence.test.mjs b/electron/services/__tests__/ReferenceFilePageCountPersistence.test.mjs
+index 3b552175..2186e491 100644
+--- a/electron/services/__tests__/ReferenceFilePageCountPersistence.test.mjs
++++ b/electron/services/__tests__/ReferenceFilePageCountPersistence.test.mjs
+@@ -52,7 +52,7 @@ test('DatabaseManager migration v18 → v19 adds page_count + extracted_page_cou
+   );
+   assert.match(
+     src,
+-    /this\.db\.pragma\('user_version = 19'\)/,
++    /this\.db!?\.pragma\('user_version = 19'\)/,
+     'user_version must be bumped to 19 after the migration runs',
+   );
+ });

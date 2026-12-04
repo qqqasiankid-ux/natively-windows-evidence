@@ -1,0 +1,85 @@
+From 3d37ff04e7204d3b8d8dd69f596fac904c0fb5ce Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 14:30:53 -0500
+Subject: [PATCH 048/130] LiteLLM / 9Router: the auto-derived output budget is
+ held to the shared 16,384 ceiling (a user-typed override still wins)
+
+---
+ electron/LLMHelper.ts                         |  6 ++-
+ .../GatewayOutputCeiling2026_12_03.test.mjs   | 43 +++++++++++++++++++
+ 2 files changed, 47 insertions(+), 2 deletions(-)
+ create mode 100644 electron/services/__tests__/GatewayOutputCeiling2026_12_03.test.mjs
+
+diff --git a/electron/LLMHelper.ts b/electron/LLMHelper.ts
+index bf720ff5..340806fe 100644
+--- a/electron/LLMHelper.ts
++++ b/electron/LLMHelper.ts
+@@ -2098,7 +2098,8 @@ export class LLMHelper {
+     if (this.litellmMaxTokens !== null) return this.litellmMaxTokens; // manual override
+     await this.refreshLitellmModelBudgets();
+     const budget = this.litellmModelBudgets.get(litellmModel) ?? LITELLM_DEFAULT_MAX_OUTPUT_TOKENS;
+-    return Math.min(LITELLM_MAX_TOKENS_MAX, Math.max(LITELLM_MAX_TOKENS_MIN, budget));
++    // The model's advertised budget is its LIMIT, not what a screen turn needs: held to the shared ceiling (a manual override above is the user's call).
++    return Math.min(MAX_OUTPUT_TOKENS, LITELLM_MAX_TOKENS_MAX, Math.max(LITELLM_MAX_TOKENS_MIN, budget));
+   }
+ 
+   /**
+@@ -2242,7 +2243,8 @@ export class LLMHelper {
+     await this.refreshNinerouterModelCatalogue();
+     if (this.ninerouterMaxTokens !== null) return this.ninerouterMaxTokens; // manual override
+     const budget = this.ninerouterModelBudgets.get(ninerouterModel) ?? NINEROUTER_DEFAULT_MAX_OUTPUT_TOKENS;
+-    return Math.min(NINEROUTER_MAX_TOKENS_MAX, Math.max(NINEROUTER_MAX_TOKENS_MIN, budget));
++    // Same rule as LiteLLM above: the advertised budget is a limit; the shared ceiling holds unless the user overrides.
++    return Math.min(MAX_OUTPUT_TOKENS, NINEROUTER_MAX_TOKENS_MAX, Math.max(NINEROUTER_MAX_TOKENS_MIN, budget));
+   }
+ 
+   /**
+diff --git a/electron/services/__tests__/GatewayOutputCeiling2026_12_03.test.mjs b/electron/services/__tests__/GatewayOutputCeiling2026_12_03.test.mjs
+new file mode 100644
+index 00000000..f3916e91
+--- /dev/null
++++ b/electron/services/__tests__/GatewayOutputCeiling2026_12_03.test.mjs
+@@ -0,0 +1,43 @@
++// A gateway's advertised per-model output budget is its LIMIT (LiteLLM /model/info, 9Router /v1/models:
++// up to 1M tokens), not what a screen turn needs. The auto-derived value is held to the shared per-call
++// ceiling (16,384); a budget the user typed into Settings is theirs and passes through untouched.
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import path from 'node:path';
++import { createRequire } from 'node:module';
++import { fileURLToPath } from 'node:url';
++
++const require = createRequire(import.meta.url);
++const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
++const { LLMHelper } = require(path.join(root, 'dist-electron/electron/LLMHelper.js'));
++
++function helper() {
++  const h = Object.create(LLMHelper.prototype);
++  h.litellmMaxTokens = null; h.ninerouterMaxTokens = null;
++  h.refreshLitellmModelBudgets = async () => {};
++  h.refreshNinerouterModelCatalogue = async () => {};
++  h.litellmModelBudgets = new Map([['huge', 131072], ['small', 4096]]);
++  h.ninerouterModelBudgets = new Map([['huge', 1_000_000], ['small', 4096]]);
++  return h;
++}
++
++test('LiteLLM: a 131,072-token model budget is held to 16,384; a small budget is kept; unknown model = default', async () => {
++  const h = helper();
++  assert.equal(await h.resolveLitellmMaxTokens('huge'), 16384);
++  assert.equal(await h.resolveLitellmMaxTokens('small'), 4096);
++  assert.equal(await h.resolveLitellmMaxTokens('unlisted'), 8192);
++});
++
++test('9Router: a 1,000,000-token model budget (and the 64,000 default) is held to 16,384; a small budget is kept', async () => {
++  const h = helper();
++  assert.equal(await h.resolveNinerouterMaxTokens('huge'), 16384);
++  assert.equal(await h.resolveNinerouterMaxTokens('unlisted'), 16384, 'default 64,000 -> ceiling');
++  assert.equal(await h.resolveNinerouterMaxTokens('small'), 4096);
++});
++
++test('a budget the user typed into Settings is respected as-is (their money, their call)', async () => {
++  const h = helper();
++  h.litellmMaxTokens = 100_000; h.ninerouterMaxTokens = 200_000;
++  assert.equal(await h.resolveLitellmMaxTokens('huge'), 100_000);
++  assert.equal(await h.resolveNinerouterMaxTokens('huge'), 200_000);
++});

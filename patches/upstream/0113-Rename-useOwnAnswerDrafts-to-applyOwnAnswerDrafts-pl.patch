@@ -1,0 +1,71 @@
+From 95aec6e2070a8e2ce35acd257270cc15a1eb58ff Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 03:28:09 -0500
+Subject: [PATCH 113/130] Rename useOwnAnswerDrafts to applyOwnAnswerDrafts
+ (plain function, not a hook)
+
+---
+ electron/ipcHandlers.ts                                     | 4 ++--
+ .../__tests__/AnswerChangedAfterStream2026_10_15.test.mjs   | 2 +-
+ electron/services/__tests__/OwnAnswers2026_10_14.test.mjs   | 6 +++---
+ electron/services/knowledge/OwnAnswersStore.ts              | 2 +-
+ 4 files changed, 7 insertions(+), 7 deletions(-)
+
+diff --git a/electron/ipcHandlers.ts b/electron/ipcHandlers.ts
+index ed8296eb..6ee8e958 100644
+--- a/electron/ipcHandlers.ts
++++ b/electron/ipcHandlers.ts
+@@ -20028,8 +20028,8 @@ export function initializeIpcHandlers(appState: AppState): void {
+   safeHandle('profile:use-own-answer-drafts', async (_, keys?: string[]) => {
+     try {
+       if (!isProOrTrialActive()) return proRefusal();
+-      const { useOwnAnswerDrafts } = require('./services/knowledge/OwnAnswersStore') as typeof import('./services/knowledge/OwnAnswersStore');
+-      const changed = useOwnAnswerDrafts(Array.isArray(keys) ? keys.map(String) : undefined);
++      const { applyOwnAnswerDrafts } = require('./services/knowledge/OwnAnswersStore') as typeof import('./services/knowledge/OwnAnswersStore');
++      const changed = applyOwnAnswerDrafts(Array.isArray(keys) ? keys.map(String) : undefined);
+       return { success: true, changed };
+     } catch (error: any) {
+       console.error('[IPC] profile:use-own-answer-drafts error:', error);
+diff --git a/electron/llm/__tests__/AnswerChangedAfterStream2026_10_15.test.mjs b/electron/llm/__tests__/AnswerChangedAfterStream2026_10_15.test.mjs
+index 5b8a2a5c..6e8a642d 100644
+--- a/electron/llm/__tests__/AnswerChangedAfterStream2026_10_15.test.mjs
++++ b/electron/llm/__tests__/AnswerChangedAfterStream2026_10_15.test.mjs
+@@ -147,7 +147,7 @@ describe('the store records whether the words are the user\'s (needs the Electro
+     if (!dbMgr.isAvailable()) return t.skip('SQLite binding is built for Electron');
+     store.storeOwnAnswerDrafts({ weakness: 'Drafted weakness.', strength: 'Drafted strength.', why_field: 'Drafted field.' });
+     assert.deepEqual(origins(), { weakness: 'draft/drafted', strength: 'draft/drafted', why_field: 'draft/drafted' });
+-    store.useOwnAnswerDrafts(['weakness']);
++    store.applyOwnAnswerDrafts(['weakness']);
+     store.saveOwnAnswer('strength', '  Drafted strength.  ');
+     store.saveOwnAnswer('why_field', 'Drafted field, and my own reason.');
+     store.saveOwnAnswer('conflict', 'Typed from nothing.');
+diff --git a/electron/services/__tests__/OwnAnswers2026_10_14.test.mjs b/electron/services/__tests__/OwnAnswers2026_10_14.test.mjs
+index 14467dc6..445e6c71 100644
+--- a/electron/services/__tests__/OwnAnswers2026_10_14.test.mjs
++++ b/electron/services/__tests__/OwnAnswers2026_10_14.test.mjs
+@@ -202,9 +202,9 @@ describe('the store (profile_own_answers) and what the profile collector serves'
+   test('Use approves drafts as they stand: one, or all', () => {
+     if (!dbMgr.isAvailable()) return;
+     store.storeOwnAnswerDrafts({ strength: 'A.', conflict: 'B.', failure: 'C.' });
+-    assert.equal(store.useOwnAnswerDrafts(['strength']), 1);
+-    assert.equal(store.useOwnAnswerDrafts(['strength']), 0, 'already the user\'s');
+-    assert.equal(store.useOwnAnswerDrafts(), 2);
++    assert.equal(store.applyOwnAnswerDrafts(['strength']), 1);
++    assert.equal(store.applyOwnAnswerDrafts(['strength']), 0, 'already the user\'s');
++    assert.equal(store.applyOwnAnswerDrafts(), 2);
+     assert.ok(store.listOwnAnswers().every((r) => r.status === 'saved'));
+   });
+   test('removing the résumé removes the drafts written from it and keeps what the user saved', () => {
+diff --git a/electron/services/knowledge/OwnAnswersStore.ts b/electron/services/knowledge/OwnAnswersStore.ts
+index fb4705e7..875675de 100644
+--- a/electron/services/knowledge/OwnAnswersStore.ts
++++ b/electron/services/knowledge/OwnAnswersStore.ts
+@@ -62,7 +62,7 @@ export function saveOwnAnswer(key: string, text: unknown): { ok: boolean; text:
+ }
+ 
+ /** Approve drafts as they stand: the given keys, or every draft. Returns how many changed. */
+-export function useOwnAnswerDrafts(keys?: readonly string[]): number {
++export function applyOwnAnswerDrafts(keys?: readonly string[]): number {
+   const d = db();
+   if (!d) return 0;
+   const wanted = keys?.length ? keys.filter((k) => ownAnswerQuestion(k)) : OWN_ANSWER_QUESTIONS.map((q) => q.key);

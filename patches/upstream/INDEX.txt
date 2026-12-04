@@ -1,0 +1,130 @@
+0001-Remove-PostHog-Axiom-Sentry-telemetry-sinks-local-JS.patch  Remove PostHog/Axiom/Sentry telemetry sinks: local
+0002-Add-bounded-retryWithBackoff-backoffDelayMs-helper-w.patch  Add bounded retryWithBackoff/backoffDelayMs helper
+0003-Bump-electron-43.7.7-43.9.0-CVE-compromised-eMudhra-.patch  Bump electron 43.7.7 -> 43.9.0 (CVE: compromised
+0004-Codex-OAuth-time-out-token-requests-bounded-retry-on.patch  Codex OAuth: time out token requests, bounded retry
+0005-Pin-connectivity-probes-unverified-TLS-to-payload-fr.patch  Pin connectivity probes' unverified TLS to
+0006-Log-redaction-scrub-Authorization-x-goog-api-key-hea.patch  Log redaction: scrub Authorization/x-goog-api-key
+0007-Embeddings-bound-Ollama-OpenAI-fetches-with-AbortSig.patch  Embeddings: bound Ollama/OpenAI fetches with
+0008-Qwen-STT-bound-cooldown-revive-reconnect-loop-add-ba.patch  Qwen STT: bound cooldown-revive reconnect loop, add
+0009-Protect-the-cropper-at-creation-guard-its-global-Esc.patch  Protect the cropper at creation, guard its global
+0010-Add-live-capture-exclusion-check-skips-without-Scree.patch  Add live capture-exclusion check (skips without
+0011-Hold-captured-frames-in-memory-only-no-screenshot-op.patch  Hold captured frames in memory only: no screenshot,
+0012-Add-injectable-capture-exclusion-assurance-macOS-15-.patch  Add injectable capture-exclusion assurance (macOS 15+
+0013-STT-reconnect-jitter-Deepgram-Soniox-ElevenLabs-NIM-.patch  STT reconnect: jitter Deepgram/Soniox/ElevenLabs/NIM
+0014-Fix-computeThumbnailCrop-a-selection-overhanging-the.patch  Fix computeThumbnailCrop: a selection overhanging the
+0015-preflight-headless-Electron-runtime-probe-OS-permiss.patch  preflight: headless Electron runtime probe (OS
+0016-setup-one-command-npm-run-setup-Node-gate-npm-ci-she.patch  setup: one-command 'npm run setup' = Node gate -> npm
+0017-Extensions-bound-brokered-fetch-with-a-deadline-so-a.patch  Extensions: bound brokered fetch with a deadline so a
+0018-Align-three-overlay-z-order-tests-with-the-deliberat.patch  Align three overlay z-order tests with the deliberate
+0019-Add-table-driven-DPI-multi-monitor-tests-for-compute.patch  Add table-driven DPI/multi-monitor tests for
+0020-Keep-screen-transcriptions-in-memory-only-migration-.patch  Keep screen transcriptions in memory only; migration
+0021-Hotkeys-isolate-shortcut-subscribers-so-a-throw-cann.patch  Hotkeys: isolate shortcut subscribers so a throw
+0022-Pin-the-inventory-of-window-notification-tray-sites-.patch  Pin the inventory of window / notification / tray
+0023-Add-deterministic-screen-token-replay-benchmark-fake.patch  Add deterministic screen token-replay benchmark (fake
+0024-PhoneMirror-survive-os.networkInterfaces-throwing-Wi.patch  PhoneMirror: survive os.networkInterfaces() throwing
+0025-Capture-typed-CaptureError-codes-and-a-bounded-jitte.patch  Capture: typed CaptureError codes and a bounded,
+0026-setup-also-match-xcrun-DEVELOPER_DIR-and-missing-Pyt.patch  setup: also match xcrun/DEVELOPER_DIR and
+0027-ci-core-CI-matrix-macos-latest-windows-latest-window.patch  ci: core CI matrix (macos-latest, windows-latest,
+0028-README-one-command-setup-preflight-doctor-quick-star.patch  README: one-command setup + preflight doctor quick
+0029-Model-downloads-idle-stall-timeout-instead-of-5-min-.patch  Model downloads: idle (stall) timeout instead of
+0030-Scope-tar-7.5.4-to-node-gyp-tar-8.1.0-breaks-node-gy.patch  Scope tar@^7.5.4 to node-gyp: tar 8.1.0 breaks
+0031-Tests-optimizer-output-and-formula-images-are-held-i.patch  Tests: optimizer output and formula images are held
+0032-Deepgram-STT-connect-watchdog-so-a-stalled-handshake.patch  Deepgram STT: connect watchdog so a stalled handshake
+0033-preflight-setup-ci-Electron-42-downloads-its-binary-.patch  preflight/setup/ci: Electron 42+ downloads its binary
+0034-preflight-call-macOS-security-by-absolute-path.patch  preflight: call macOS security by absolute path
+0035-gitignore-.env.-private-keys-certificates-and-provis.patch  gitignore: .env.*, private keys, certificates and
+0036-GoogleSTT-a-late-stream-error-after-main-strips-list.patch  GoogleSTT: a late stream error after main strips
+0037-Capture-drop-native-errors-that-arrive-after-destroy.patch  Capture: drop native errors that arrive after
+0038-Qwen-reconnect-test-wait-for-the-dial-instead-of-a-f.patch  Qwen reconnect test: wait for the dial instead of a
+0039-Strict-output-ceilings-shared-16-384-Ollama-num_pred.patch  Strict output ceilings (shared 16,384; Ollama
+0040-Test-network-trace-of-the-screen-path-only-the-confi.patch  Test: network trace of the screen path (only the
+0041-Add-FrameChangeGate-collapse-near-identical-attachme.patch  Add FrameChangeGate: collapse near-identical
+0042-Send-the-newest-of-several-captures-of-the-same-unch.patch  Send the newest of several captures of the same
+0043-Fatal-exit-release-Hindsight-tree-and-zero-in-memory.patch  Fatal exit: release Hindsight tree and zero in-memory
+0044-Frame-store-evict-derived-frames-optimizer-outputs-c.patch  Frame store: evict derived frames (optimizer outputs,
+0045-npm-run-test-capture-live-capture-exclusion-check-sk.patch  npm run test:capture: live capture-exclusion check
+0046-Model-downloads-record-write-stream-errors-instead-o.patch  Model downloads: record write-stream errors instead
+0047-docs-2026-12-03-production-hardening-report-gitleaks.patch  docs: 2026-12-03 production hardening report;
+0048-LiteLLM-9Router-the-auto-derived-output-budget-is-he.patch  LiteLLM / 9Router: the auto-derived output budget is
+0049-Custom-embedding-endpoint-scheme-less-remote-host-de.patch  Custom embedding endpoint: scheme-less remote host
+0050-HF-model-downloader-idle-stall-timeout-on-the-respon.patch  HF model downloader: idle (stall) timeout on the
+0051-Embedding-queue-jittered-retry-backoff-backoffDelayM.patch  Embedding queue: jittered retry backoff
+0052-STT-failover-probe-the-downed-primary-with-doubling-.patch  STT failover: probe the downed primary with doubling
+0053-PhoneMirror-a-rejecting-snapshot-in-the-status-debou.patch  PhoneMirror: a rejecting snapshot() in the status
+0054-GoogleSTT-lazy-reconnect-backs-off-jittered-1-s-doub.patch  GoogleSTT: lazy reconnect backs off (jittered 1 s
+0055-Release-notes-ask-both-tag-spellings-at-once-under-o.patch  Release notes: ask both tag spellings at once under
+0056-Settings-hindsightApiKey-and-stealthProxy-move-out-o.patch  Settings: hindsightApiKey and stealthProxy move out
+0057-Ollama-pull-idle-stall-timeout-instead-of-a-10-minut.patch  Ollama pull: idle (stall) timeout instead of a
+0058-Hindsight-auto-start-the-bash-launcher-is-POSIX-only.patch  Hindsight auto-start: the bash launcher is
+0059-CHANGELOG-Unreleased-hardening-pass-entry-memory-onl.patch  CHANGELOG: Unreleased hardening-pass entry
+0060-Test-pin-GoogleSTT-terminal-error-expression-may-als.patch  Test pin: GoogleSTT terminal-error expression may
+0061-docs-final-numbers-and-second-wave-results.patch  docs: final numbers and second-wave results
+0062-docs-idle-footprint-before-after-3-runs-per-tree-per.patch  docs: idle footprint before/after (3 runs per tree,
+0063-DeepseekScreenshots-test-real-PNG-fixture-and-image-.patch  DeepseekScreenshots test: real PNG fixture and
+0064-VisionTestGaps-test-classify-the-probe-s-test-image-.patch  VisionTestGaps test: classify the probe's test image
+0065-DirectAssistIpcBridge-pin-the-two-relay-fallbacks-ca.patch  DirectAssistIpcBridge pin: the two relay fallbacks
+0066-LatencyFromPress-pin-the-answer-work-starts-at-await.patch  LatencyFromPress pin: the answer work starts at
+0067-PhoneMirrorScreenshotTrayWiring-test-give-the-preloa.patch  PhoneMirrorScreenshotTrayWiring test: give the
+0068-Vision-capability-probe-hold-its-synthetic-test-imag.patch  Vision capability probe: hold its synthetic test
+0069-VisionTestGaps-remove-its-temp-userData-after-the-ru.patch  VisionTestGaps: remove its temp userData after the
+0070-Test-vision-probe-image-is-held-in-memory-docs-round.patch  Test: vision probe image is held in memory; docs:
+0071-Tests-the-meeting-database-file-is-app.db-DatabaseMa.patch  Tests: the meeting database file is app.db
+0072-Tests-legacy-import-vec-rebuild-migration-repair-ope.patch  Tests: legacy-import/vec-rebuild/migration-repair
+0073-Test-meeting_stop-pin-window-widened-2000-3000-endMe.patch  Test: meeting_stop pin window widened 2000->3000
+0074-Test-MeetingLifecycleSerialization-pin-accepts-endMe.patch  Test: MeetingLifecycleSerialization pin accepts
+0075-Test-StopKeepsNotepadInFront-pin-includes-endMeeting.patch  Test: StopKeepsNotepadInFront pin includes
+0076-Test-KeyResendWiring-pins-the-Plans-Billing-heading-.patch  Test: KeyResendWiring pins the Plans & Billing
+0077-Test-ModelChangedTargeting-follows-set-natively-api-.patch  Test: ModelChangedTargeting follows
+0078-Test-TrialSupersededByPurchase-fake-appState-gets-ge.patch  Test: TrialSupersededByPurchase fake appState gets
+0079-Test-share-link-caller-headers-use-the-stealth-names.patch  Test: share-link caller headers use the stealth names
+0080-Test-TokenBatchFlushNoTrailing-ignores-whole-line-co.patch  Test: TokenBatchFlushNoTrailing ignores whole-line
+0081-Test-ReferenceFilePageCountPersistence-accepts-the-n.patch  Test: ReferenceFilePageCountPersistence accepts the
+0082-Test-ModesManagerPageCountForwarding-accepts-the-non.patch  Test: ModesManagerPageCountForwarding accepts the
+0083-Test-debug-log-export-pin-follows-the-app_debug.log-.patch  Test: debug log export pin follows the app_debug.log
+0084-Test-CustomButtons-pin-includes-copyExamAnswerText-b.patch  Test: CustomButtons pin includes copyExamAnswerText
+0085-Test-update-check-gate-pin-follows-the-exam-mode-wid.patch  Test: update-check gate pin follows the exam-mode
+0086-Test-mac-bundle-icon-pin-follows-the-assets-Natively.patch  Test: mac bundle icon pin follows the
+0087-Test-PhoneChatRouteOptions-s-isolated-tsc-tree-carri.patch  Test: PhoneChatRouteOptions's isolated tsc tree
+0088-Test-EvidenceResolverWiringIdentity-copies-src-lib-..patch  Test: EvidenceResolverWiringIdentity copies
+0089-Test-Pr654FifthReview-locates-endMeetingTransition-b.patch  Test: Pr654FifthReview locates endMeetingTransition
+0090-Fix-exam-answer-toast-used-the-raw-setVisibleOnAllWo.patch  Fix: exam-answer toast used the raw
+0091-Test-Recap-Follow-up-error-pin-widens-its-window-ove.patch  Test: Recap/Follow-up error pin widens its window
+0092-Test-RunawayStreamOutputCap-streamWithNatively-now-s.patch  Test: RunawayStreamOutputCap - streamWithNatively now
+0093-Test-Unverifiable-pin-follows-the-verify-temp-prefix.patch  Test: Unverifiable pin follows the verify temp prefix
+0094-Tests-negotiation-gate-tsc-tree-carries-src-lib-.mjs.patch  Tests: negotiation-gate tsc tree carries src/lib
+0095-Model-downloads-repeat-the-partial-file-delete-once-.patch  Model downloads: repeat the partial-file delete once
+0096-docs-final-test-numbers-every-remaining-failure-is-b.patch  docs: final test numbers; every remaining failure is
+0097-Gates-1-5-static-screen-vision-gate-display-change-c.patch  Gates 1-5: static-screen vision gate, display-change
+0098-Rebrand-to-Vexl-UI-icons-installer-docs-outbound-hos.patch  Rebrand to Vexl (UI/icons/installer/docs);
+0099-Gate-4-crash-harness-500ms-real-BrowserWindow-runtim.patch  Gate 4 crash harness (<500ms, real BrowserWindow),
+0100-Per-meeting-token-budget-with-paid-call-gate-Zod-val.patch  Per-meeting token budget with paid-call gate;
+0101-Bundle-id-AUMID-rebrand-to-ai.vexl.assistant-TCC-Hom.patch  Bundle id/AUMID rebrand to ai.vexl.assistant;
+0102-First-run-BYOK-entry-from-welcome-Windows-installer-.patch  First-run BYOK entry from welcome; Windows installer
+0103-Runtime-egress-evidence-17-reqs-4-hosts-all-reviewed.patch  Runtime egress evidence (17 reqs / 4 hosts, all
+0104-Verify-packaged-identity-stealth-name-Vexl-display-b.patch  Verify packaged identity (stealth name, Vexl
+0105-macOS-stealth-state-harness-accessory-policy-sanitiz.patch  macOS stealth-state harness (accessory policy,
+0106-Windows-capture-affinity-harness-WDA_EXCLUDEFROMCAPT.patch  Windows capture-affinity harness
+0107-Central-Zod-guard-for-all-api-key-IPC-packaged-egres.patch  Central Zod guard for all *-api-key IPC; packaged
+0108-Run-Windows-capture-affinity-renderer-crash-harnesse.patch  Run Windows capture-affinity + renderer-crash
+0109-Verified-macOS-DMG-Vexl-volume-stealth-app-ai.vexl.a.patch  Verified macOS DMG: Vexl volume, stealth app,
+0110-On-demand-Windows-verification-workflow-for-capture-.patch  On-demand Windows verification workflow for
+0111-Release-readiness-gate-ledger-production-dependency-.patch  Release-readiness gate ledger; production dependency
+0112-Windows-verify-workflow-runs-on-both-Windows-11-and-.patch  Windows verify workflow runs on both Windows 11 and
+0113-Rename-useOwnAnswerDrafts-to-applyOwnAnswerDrafts-pl.patch  Rename useOwnAnswerDrafts to applyOwnAnswerDrafts
+0114-Per-channel-IPC-first-argument-schemas-Windows-harne.patch  Per-channel IPC first-argument schemas; Windows
+0115-BYOK-only-managed-host-guard-zero-managed-traffic-fo.patch  BYOK-only managed-host guard (zero managed traffic) +
+0116-Persisted-byokOnly-setting-toggles-the-managed-host-.patch  Persisted byokOnly setting toggles the managed-host
+0117-Settings-switch-for-BYOK-only-mode-managed-calls-ans.patch  Settings switch for BYOK-only mode (managed calls
+0118-Add-Vexl-3.2.1-release-notes.patch  Add Vexl 3.2.1 release notes
+0119-Pin-renderer-isolation-flags-and-strict-shell-CSP.patch  Pin renderer isolation flags and strict shell CSP
+0120-Post-build-brand-verification-Vexl-present-no-visibl.patch  Post-build brand verification (Vexl present, no
+0121-Opt-in-outbound-host-enforcement-with-shared-allowli.patch  Opt-in outbound host enforcement with shared
+0122-Capture-harness-force-recomposite-after-unprotect-ig.patch  Capture harness: force recomposite after unprotect,
+0123-Live-configurable-per-meeting-AI-budget-in-Settings-.patch  Live-configurable per-meeting AI budget in Settings
+0124-getDisplayMedia-WebRTC-exclusion-harness-alongside-d.patch  getDisplayMedia (WebRTC) exclusion harness alongside
+0125-Update-build-tooling-within-ranges-notarize-rebuild-.patch  Update build tooling within ranges
+0126-Pin-BYOK-provider-streaming-coverage-and-fast-model-.patch  Pin BYOK provider streaming coverage and fast-model
+0127-Live-meeting-budget-readout-spend-refused-calls-in-S.patch  Live meeting-budget readout (spend + refused calls)
+0128-One-command-release-verification-build-brand-gates.patch  One-command release verification (build + brand +
+0129-Record-end-to-end-verify-release-pass-2026-12-04.patch  Record end-to-end verify:release pass (2026-12-04)
+0130-Harden-release-evidence-STEP-0-inventory-measured-st.patch  Harden release evidence: STEP 0 inventory, measured

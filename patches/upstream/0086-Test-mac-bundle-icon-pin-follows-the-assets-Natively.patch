@@ -1,0 +1,39 @@
+From 1e6a2e0fa1c19049cbdcc152e0e90e5f29b0702b Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:27:56 -0500
+Subject: [PATCH 086/130] Test: mac bundle icon pin follows the
+ assets/Natively.icon -> assets/app.icon rename
+
+---
+ .../utils/__tests__/macDockIconGrid2026_09_25.test.mjs    | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/electron/utils/__tests__/macDockIconGrid2026_09_25.test.mjs b/electron/utils/__tests__/macDockIconGrid2026_09_25.test.mjs
+index 036e26a1..e951b982 100644
+--- a/electron/utils/__tests__/macDockIconGrid2026_09_25.test.mjs
++++ b/electron/utils/__tests__/macDockIconGrid2026_09_25.test.mjs
+@@ -9,7 +9,7 @@
+ //   - the bundle icon (pinned / not-running tile)
+ //   - the PNG AppState._applyDisguise('none') handed app.dock.setIcon() at every
+ //     launch, which replaced the running tile (was assets/icon.png)
+-// Now the bundle icon is the Icon Composer document assets/Natively.icon
++// Now the bundle icon is the Icon Composer document assets/app.icon
+ // (electron-builder -> actool -> Assets.car), the packaged app no longer
+ // overwrites it at launch, and every flat bitmap (natively.icns, dock-icon.png)
+ // is that icon as macOS itself draws it — the setIcon() bitmaps (dock-icon.png,
+@@ -205,12 +205,12 @@ test('darwin: each disguise icon is 128px with a 256px @2x pair, on Apple\'s ico
+ 
+ test('package.json builds the mac bundle icon from the Icon Composer document; Windows keeps its .ico', () => {
+   const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+-  assert.equal(pkg.build.mac.icon, 'assets/Natively.icon');
++  assert.equal(pkg.build.mac.icon, 'assets/app.icon');
+   assert.equal(pkg.build.win.icon, 'assets/icons/win/icon.ico');
+ });
+ 
+-test('assets/Natively.icon is a well-formed Icon Composer document whose layers all exist', () => {
+-  const dir = path.join(repoRoot, 'assets/Natively.icon');
++test('assets/app.icon is a well-formed Icon Composer document whose layers all exist', () => {
++  const dir = path.join(repoRoot, 'assets/app.icon');
+   const doc = JSON.parse(fs.readFileSync(path.join(dir, 'icon.json'), 'utf8'));
+   assert.deepEqual(doc['supported-platforms']?.squares, ['macOS']);
+   const layers = (doc.groups ?? []).flatMap((g) => g.layers ?? []);

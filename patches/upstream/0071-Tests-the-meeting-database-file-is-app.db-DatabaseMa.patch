@@ -1,0 +1,136 @@
+From 27badd04d52b3d473a5e7de39e4aa9e95ab6fbaf Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:22:37 -0500
+Subject: [PATCH 071/130] Tests: the meeting database file is app.db
+ (DatabaseManager renamed it from natively.db); 9 test files opened the old
+ name and failed with SQLITE_CANTOPEN
+
+---
+ .../__tests__/CalendarLinkedMeetingSave2026_09_27.test.mjs      | 2 +-
+ .../services/__tests__/LiveMeetingDurability2026_10_15.test.mjs | 2 +-
+ electron/services/__tests__/MeetingCallNames2026_09_27.test.mjs | 2 +-
+ electron/services/__tests__/MeetingResume2026_11_02.test.mjs    | 2 +-
+ electron/services/__tests__/MeetingUserNotes2026_10_15.test.mjs | 2 +-
+ .../__tests__/NotesTemplateAndCompare2026_10_15.test.mjs        | 2 +-
+ .../services/__tests__/OrphanedNotesStatus2026_11_22.test.mjs   | 2 +-
+ electron/services/__tests__/UsageOutbox.test.mjs                | 2 +-
+ .../meeting/__tests__/SpeakerNameSuggestions2026_10_15.test.mjs | 2 +-
+ 9 files changed, 9 insertions(+), 9 deletions(-)
+
+diff --git a/electron/services/__tests__/CalendarLinkedMeetingSave2026_09_27.test.mjs b/electron/services/__tests__/CalendarLinkedMeetingSave2026_09_27.test.mjs
+index b1b838e2..2fd318d3 100644
+--- a/electron/services/__tests__/CalendarLinkedMeetingSave2026_09_27.test.mjs
++++ b/electron/services/__tests__/CalendarLinkedMeetingSave2026_09_27.test.mjs
+@@ -52,7 +52,7 @@ function makePersistence(calls) {
+ }
+ 
+ function readMeeting(id) {
+-    const db = new Database(path.join(tmpDir, 'natively.db'), { readonly: true });
++    const db = new Database(path.join(tmpDir, 'app.db'), { readonly: true });
+     try {
+         const row = db.prepare('SELECT calendar_event_id, calendar_event_json, source, summary_json FROM meetings WHERE id = ?').get(id);
+         const speakers = db.prepare('SELECT speaker FROM transcripts WHERE meeting_id = ? ORDER BY timestamp_ms').all(id).map((r) => r.speaker);
+diff --git a/electron/services/__tests__/LiveMeetingDurability2026_10_15.test.mjs b/electron/services/__tests__/LiveMeetingDurability2026_10_15.test.mjs
+index 4198fd78..f6025a7b 100644
+--- a/electron/services/__tests__/LiveMeetingDurability2026_10_15.test.mjs
++++ b/electron/services/__tests__/LiveMeetingDurability2026_10_15.test.mjs
+@@ -241,7 +241,7 @@ describe('a meeting left behind, recovered', () => {
+         };
+     };
+     const readDb = (fn) => {
+-        const db = new Database(path.join(tmpDir, 'natively.db'), { readonly: true });
++        const db = new Database(path.join(tmpDir, 'app.db'), { readonly: true });
+         try { return fn(db); } finally { db.close(); }
+     };
+ 
+diff --git a/electron/services/__tests__/MeetingCallNames2026_09_27.test.mjs b/electron/services/__tests__/MeetingCallNames2026_09_27.test.mjs
+index 9b910f3f..b89e5362 100644
+--- a/electron/services/__tests__/MeetingCallNames2026_09_27.test.mjs
++++ b/electron/services/__tests__/MeetingCallNames2026_09_27.test.mjs
+@@ -166,7 +166,7 @@ describe('a Meet group call, saved', () => {
+ 
+         assert.match(calls[0], /Priya Nair:/);
+         assert.match(calls[0], /Rob Lane:/);
+-        const db = new Database(path.join(tmpDir, 'natively.db'), { readonly: true });
++        const db = new Database(path.join(tmpDir, 'app.db'), { readonly: true });
+         const rows = db.prepare('SELECT speaker, speaker_id FROM transcripts WHERE meeting_id = ? ORDER BY timestamp_ms').all('group-1');
+         const detailed = JSON.parse(db.prepare('SELECT summary_json FROM meetings WHERE id = ?').get('group-1').summary_json).detailedSummary;
+         db.close();
+diff --git a/electron/services/__tests__/MeetingResume2026_11_02.test.mjs b/electron/services/__tests__/MeetingResume2026_11_02.test.mjs
+index 277d6ee6..86969952 100644
+--- a/electron/services/__tests__/MeetingResume2026_11_02.test.mjs
++++ b/electron/services/__tests__/MeetingResume2026_11_02.test.mjs
+@@ -411,7 +411,7 @@ describe('resuming a saved meeting (database)', () => {
+         };
+     };
+     const readDb = (fn) => {
+-        const db = new Database(path.join(tmpDir, 'natively.db'), { readonly: true });
++        const db = new Database(path.join(tmpDir, 'app.db'), { readonly: true });
+         try { return fn(db); } finally { db.close(); }
+     };
+     const waitFor = async (pred, ms = 4000) => {
+diff --git a/electron/services/__tests__/MeetingUserNotes2026_10_15.test.mjs b/electron/services/__tests__/MeetingUserNotes2026_10_15.test.mjs
+index e8f8b39d..69f8cf42 100644
+--- a/electron/services/__tests__/MeetingUserNotes2026_10_15.test.mjs
++++ b/electron/services/__tests__/MeetingUserNotes2026_10_15.test.mjs
+@@ -145,7 +145,7 @@ describe('the user\'s notes with the meeting (database)', () => {
+         };
+     };
+     const readDb = (fn) => {
+-        const db = new Database(path.join(tmpDir, 'natively.db'), { readonly: true });
++        const db = new Database(path.join(tmpDir, 'app.db'), { readonly: true });
+         try { return fn(db); } finally { db.close(); }
+     };
+     const waitFor = async (pred, ms = 3000) => {
+diff --git a/electron/services/__tests__/NotesTemplateAndCompare2026_10_15.test.mjs b/electron/services/__tests__/NotesTemplateAndCompare2026_10_15.test.mjs
+index 842df16e..339e26de 100644
+--- a/electron/services/__tests__/NotesTemplateAndCompare2026_10_15.test.mjs
++++ b/electron/services/__tests__/NotesTemplateAndCompare2026_10_15.test.mjs
+@@ -245,7 +245,7 @@ describe('Compare: stored locally beside the ratings (database)', () => {
+     });
+ 
+     const readDb = (fn) => {
+-        const db = new Database(path.join(tmpDir, 'natively.db'), { readonly: true });
++        const db = new Database(path.join(tmpDir, 'app.db'), { readonly: true });
+         try { return fn(db); } finally { db.close(); }
+     };
+     const v3 = (name, model, tldr) => ({
+diff --git a/electron/services/__tests__/OrphanedNotesStatus2026_11_22.test.mjs b/electron/services/__tests__/OrphanedNotesStatus2026_11_22.test.mjs
+index 3768e0f7..7ef30537 100644
+--- a/electron/services/__tests__/OrphanedNotesStatus2026_11_22.test.mjs
++++ b/electron/services/__tests__/OrphanedNotesStatus2026_11_22.test.mjs
+@@ -138,7 +138,7 @@ describe('notes left "being written" by a pass that is gone (#778)', () => {
+     // Straight from the file, so this reads the same before and after the fix.
+     const processedOf = (id) => {
+         const Database = require('better-sqlite3');
+-        const file = new Database(path.join(tmpDir, 'natively.db'), { readonly: true });
++        const file = new Database(path.join(tmpDir, 'app.db'), { readonly: true });
+         try { return file.prepare('SELECT is_processed FROM meetings WHERE id = ?').get(id)?.is_processed === 1; } finally { file.close(); }
+     };
+     const PENDING = ['queued', 'chunking', 'summarizing_chunks', 'reducing', 'validating'];
+diff --git a/electron/services/__tests__/UsageOutbox.test.mjs b/electron/services/__tests__/UsageOutbox.test.mjs
+index 2a827cf8..e11fdc41 100644
+--- a/electron/services/__tests__/UsageOutbox.test.mjs
++++ b/electron/services/__tests__/UsageOutbox.test.mjs
+@@ -118,7 +118,7 @@ describe('usage outbox (v27)', { skip: HAVE_BUILD ? false : 'run `npm run build:
+     assert.equal(batch[0].event_id, 'e-1');
+     assert.deepEqual(batch[0].payload.event_type, 'feature_completed');
+     // The file itself, not just the handle — this is the durability claim.
+-    assert.ok(fs.existsSync(path.join(tmpDir, 'natively.db')));
++    assert.ok(fs.existsSync(path.join(tmpDir, 'app.db')));
+   });
+ 
+   test('enqueuing the same event twice is a no-op', () => {
+diff --git a/electron/services/meeting/__tests__/SpeakerNameSuggestions2026_10_15.test.mjs b/electron/services/meeting/__tests__/SpeakerNameSuggestions2026_10_15.test.mjs
+index eee196c1..4aa63ffa 100644
+--- a/electron/services/meeting/__tests__/SpeakerNameSuggestions2026_10_15.test.mjs
++++ b/electron/services/meeting/__tests__/SpeakerNameSuggestions2026_10_15.test.mjs
+@@ -172,7 +172,7 @@ describe('after a meeting is saved', () => {
+         await mp.processAndSaveMeeting({ transcript, usage: [], startTime: start, durationMs: 20_000, context: '', memoryEligibleCount: 6 }, id, { title: 'Acme sync' }, null);
+         await Promise.race([named, new Promise((r) => setTimeout(r, 2000))]);
+         await new Promise((r) => setTimeout(r, 100));
+-        const db = new Database(path.join(tmpDir, 'natively.db'), { readonly: true });
++        const db = new Database(path.join(tmpDir, 'app.db'), { readonly: true });
+         const detailed = JSON.parse(db.prepare('SELECT summary_json FROM meetings WHERE id = ?').get(id).summary_json).detailedSummary;
+         db.close();
+         return { detailed, nameCalls };

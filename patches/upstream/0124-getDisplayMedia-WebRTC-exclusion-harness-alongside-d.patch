@@ -1,0 +1,198 @@
+From aa80e0984f24bdc957704002663eba0d255dddcf Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 08:03:39 -0500
+Subject: [PATCH 124/130] getDisplayMedia (WebRTC) exclusion harness alongside
+ desktopCapturer
+
+---
+ CHANGELOG.md                            |   1 +
+ docs/audit/2026-12-03-gates-round1.md   |  10 ++
+ docs/release-readiness.md               |   1 +
+ package.json                            |   3 +-
+ tests/capture/getdisplaymedia.check.mjs | 118 ++++++++++++++++++++++++
+ 5 files changed, 132 insertions(+), 1 deletion(-)
+ create mode 100644 tests/capture/getdisplaymedia.check.mjs
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index d3677e1e..9467239c 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,7 @@
+ ### Added
+ 
+ - **Per-meeting AI budget** — `sessionTokenCap` (or `NATIVELY_SESSION_TOKEN_CAP`) caps the estimated tokens one meeting may spend. Once reached, automatic and manual AI calls are refused in the main process instead of billed. It is now a bounded field in Settings › General › Advanced (0 = unlimited), changes apply without a restart, and the ledger is readable over `get-session-budget`.
++- **getDisplayMedia exclusion test** — `npm run test:capture:gdm` captures the screen through WebRTC and checks the protected/control colours: 0.04% vs 2.97% protected-on, 2.61% when off, 0.04% re-protected. Covers the capture stack `desktopCapturer` does not.
+ - **Capture harness robustness** — forces a recomposite after lifting protection and ignores wallpaper-tint false positives; final run 0.0% / 99.4% / 99.5% / 0.0%.
+ - **Outbound enforcement (opt-in)** — `NATIVELY_EGRESS_ENFORCE=1` makes the runtime guard refuse any fetch to an unreviewed host with 403 `outbound_blocked`; user-configured provider hosts are registered from their cURL templates. A boot with enforcement enabled completed cleanly.
+ - **Built-brand check** — `npm run verify:brand` scans the production renderer after a build: Vexl must be present and no user-visible “Natively” copy (identifiers/URLs/font names excepted) may survive.
+diff --git a/docs/audit/2026-12-03-gates-round1.md b/docs/audit/2026-12-03-gates-round1.md
+index afc39092..913832f1 100644
+--- a/docs/audit/2026-12-03-gates-round1.md
++++ b/docs/audit/2026-12-03-gates-round1.md
+@@ -130,6 +130,16 @@ it on; the boot completed cleanly.
+ 
+ ## Gate 3 — capture exclusion
+ 
++Two independent stacks are checked on macOS:
++
++- `desktopCapturer` (Electron's screen thumbnail API): protected **0.0%** vs
++  control **99.4%**, protection-off **99.5%**, re-protected **0.0%**.
++- `navigator.mediaDevices.getDisplayMedia()` (the WebRTC path a browser-based
++  proctor uses): protected **0.04%** vs control **2.97%**, protection-off
++  **2.61%**, re-protected **0.04%**. Run with `npm run test:capture:gdm`.
++
++
++
+ `tests/capture/capture-exclusion.check.mjs`, run in Electron on this Mac:
+ 
+ ```
+diff --git a/docs/release-readiness.md b/docs/release-readiness.md
+index 73019612..1fb90a66 100644
+--- a/docs/release-readiness.md
++++ b/docs/release-readiness.md
+@@ -32,6 +32,7 @@ checkout.
+ ```bash
+ npm run verify:gates      # typecheck + lint + privacy + outbound + all suites + crash/stealth
+ npm run test:capture      # live macOS desktopCapturer exclusion (awake display)
++npm run test:capture:gdm  # live macOS getDisplayMedia/WebRTC exclusion
+ npm run test:capture:win  # Win32 WDA_EXCLUDEFROMCAPTURE + WS_EX_TOOLWINDOW (Windows host)
+ npm run test:stealth:mac  # accessory policy + sanitized window titles (macOS)
+ npm run audit:egress      # boot with an isolated profile; classify every fetch origin
+diff --git a/package.json b/package.json
+index 577f6d0f..fbfa66d0 100644
+--- a/package.json
++++ b/package.json
+@@ -151,7 +151,8 @@
+     "verify:audit": "npm audit --omit=dev",
+     "audit:egress:byok": "cross-env NATIVELY_BYOK_ONLY=1 node scripts/audit-runtime-egress.mjs --seconds=45",
+     "verify:brand": "node scripts/verify-brand-build.mjs",
+-    "audit:egress:enforce": "cross-env NATIVELY_EGRESS_AUDIT=1 NATIVELY_EGRESS_ENFORCE=1 node scripts/audit-runtime-egress.mjs --seconds=45"
++    "audit:egress:enforce": "cross-env NATIVELY_EGRESS_AUDIT=1 NATIVELY_EGRESS_ENFORCE=1 node scripts/audit-runtime-egress.mjs --seconds=45",
++    "test:capture:gdm": "cross-env NATIVELY_CORE_SMOKE=1 npm run build:electron && node scripts/run-electron-check.mjs tests/capture/getdisplaymedia.check.mjs"
+   },
+   "build": {
+     "generateUpdatesFilesForAllChannels": true,
+diff --git a/tests/capture/getdisplaymedia.check.mjs b/tests/capture/getdisplaymedia.check.mjs
+new file mode 100644
+index 00000000..04e27da0
+--- /dev/null
++++ b/tests/capture/getdisplaymedia.check.mjs
+@@ -0,0 +1,118 @@
++// getDisplayMedia() exclusion check (gate 3, WebRTC path).
++//
++// desktopCapturer and getDisplayMedia are different capture stacks on macOS.
++// This harness captures the primary display through navigator.mediaDevices
++// .getDisplayMedia() in a real renderer and counts the control/protected window
++// colours in the frames:
++//   A protected on  → control colour present, protected absent
++//   B protection off→ protected present
++//   C re-protect    → protected absent again
++//
++// Run:  node scripts/run-electron-check.mjs tests/capture/getdisplaymedia.check.mjs
++// Exit 0 PASS/skip, 1 FAIL, 2 inconclusive.
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import { pathToFileURL } from 'node:url';
++
++const STATUS = process.platform;
++const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++
++/** JS injected into the capture renderer: returns tint counts for two colours. */
++const grabScript = (rgbA, rgbB) => `(async () => {
++  const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 1 } });
++  const track = stream.getVideoTracks()[0];
++  const video = document.createElement('video');
++  video.srcObject = stream; video.muted = true;
++  await video.play();
++  await new Promise(r => setTimeout(r, 500));
++  const canvas = document.createElement('canvas');
++  canvas.width = video.videoWidth; canvas.height = video.videoHeight;
++  canvas.getContext('2d').drawImage(video, 0, 0);
++  const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
++  const order = (c) => { const i = c.indexOf(Math.max(...c)); const j = c.indexOf(Math.min(...c)); return [i, j]; };
++  const [oa, ob] = [order(${JSON.stringify(rgbA)}), order(${JSON.stringify(rgbB)})];
++  let a = 0, b = 0;
++  for (let i = 0; i < data.length; i += 4) {
++    const c = [data[i], data[i+1], data[i+2]];
++    const hi = Math.max(...c), lo = Math.min(...c);
++    if (hi - lo < 40) continue;
++    const mi = c.indexOf(hi), ni = c.indexOf(lo);
++    if (mi === oa[0] && ni === oa[1]) a++;
++    if (mi === ob[0] && ni === ob[1]) b++;
++  }
++  for (const t of stream.getTracks()) t.stop();
++  return { a, b, w: canvas.width, h: canvas.height, total: data.length / 4 };
++})()`;
++
++async function run() {
++  const electron = await import('electron');
++  const api = electron.default ?? electron;
++  const { app, BrowserWindow, desktopCapturer, screen, session } = api;
++  const d = screen.getPrimaryDisplay();
++  const wa = d.workArea;
++  const rgbProtected = [10, 200, 80];
++  const rgbControl = [220, 30, 60];
++
++  const make = async (x, rgb, protect) => {
++    const win = new BrowserWindow({ x, y: 80, width: 240, height: 160, show: false, frame: false, alwaysOnTop: true, backgroundColor: `rgb(${rgb})`, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
++    await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(`<body style="margin:0;background:rgb(${rgb})"></body>`));
++    if (protect) win.setContentProtection(true);
++    win.showInactive();
++    return win;
++  };
++
++  const protectedWin = await make(wa.x + 60, rgbProtected, true);
++  const controlWin = await make(wa.x + 360, rgbControl, false);
++
++  const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } });
++  const source = sources.find((s) => s.display_id === String(d.id)) ?? sources[0];
++  if (!source) { console.error('INCONCLUSIVE: no screen source'); app.exit(2); return; }
++  session.defaultSession.setDisplayMediaRequestHandler((_req, callback) => callback({ video: source }), { useSystemPicker: false });
++
++  const captureWin = new BrowserWindow({ show: true, x: wa.x + 700, y: 80, width: 320, height: 200, webPreferences: { sandbox: false, contextIsolation: true, nodeIntegration: false } });
++  const page = path.join(os.tmpdir(), `vexl-gdm-${process.pid}.html`);
++  fs.writeFileSync(page, '<!doctype html><body>capture</body>');
++  await captureWin.loadURL(pathToFileURL(page).href);
++  const grab = async () => {
++    await sleep(1200);
++    return captureWin.webContents.executeJavaScript(grabScript(rgbProtected, rgbControl));
++  };
++  const verdict = (r) => ({ prot: r.a / r.total, ctrl: r.b / r.total, w: r.w, h: r.h });
++
++  try {
++    const a = verdict(await grab());
++    console.log(`A protected on : protected=${(a.prot*100).toFixed(2)}% control=${(a.ctrl*100).toFixed(2)}% (${a.w}x${a.h})`);
++    if (a.ctrl < 0.001) { console.error('INCONCLUSIVE: control colour not visible through getDisplayMedia'); app.exit(2); return; }
++    const fail = [];
++    if (a.prot > 0.001) fail.push('A: protected captured');
++
++    protectedWin.setContentProtection(false);
++    protectedWin.hide(); protectedWin.showInactive();
++    const b = verdict(await grab());
++    console.log(`B protection off: protected=${(b.prot*100).toFixed(2)}% control=${(b.ctrl*100).toFixed(2)}%`);
++    if (b.prot < 0.001) { console.error('INCONCLUSIVE: protected not visible after unprotect'); app.exit(2); return; }
++
++    protectedWin.setContentProtection(true);
++    protectedWin.hide(); protectedWin.showInactive();
++    const c = verdict(await grab());
++    console.log(`C re-protect: protected=${(c.prot*100).toFixed(2)}% control=${(c.ctrl*100).toFixed(2)}%`);
++    if (c.prot > 0.001) fail.push('C: protected captured');
++
++    if (fail.length) { console.error('FAIL: ' + fail.join('; ')); app.exit(1); return; }
++    console.log('PASS: getDisplayMedia excludes the protected window.');
++    app.exit(0);
++  } catch (e) {
++    console.error('INCONCLUSIVE:', e?.stack || e);
++    app.exit(2);
++  } finally {
++    for (const w of [protectedWin, controlWin, captureWin]) { try { if (!w.isDestroyed()) w.destroy(); } catch { /* gone */ } }
++  }
++}
++
++const electron = await import('electron');
++const api = electron.default ?? electron;
++if (!api?.app) { console.error('run in Electron'); process.exit(2); }
++if (STATUS !== 'darwin' && STATUS !== 'win32') { console.log(`skipped on ${STATUS}`); process.exit(0); }
++api.app.disableHardwareAcceleration();
++api.app.whenReady().then(run).catch((e) => { console.error('INCONCLUSIVE:', e?.stack || e); api.app.exit(2); });

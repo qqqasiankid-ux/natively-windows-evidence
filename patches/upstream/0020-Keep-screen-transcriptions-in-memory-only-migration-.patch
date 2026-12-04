@@ -1,0 +1,354 @@
+From ad7e981e64e3ef795fc7eea4c696435fa70b09af Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:26:11 -0500
+Subject: [PATCH 020/130] Keep screen transcriptions in memory only; migration
+ v35 drops the screenshot_descriptions table and rebuilds the DB
+
+---
+ electron/db/DatabaseManager.ts                | 19 ++++
+ ...esaveOriginAndVecBlocks2026_10_04.test.mjs |  2 +-
+ ...creenMemoryEverySurface2026_11_06.test.mjs |  8 +-
+ ...eenshotDescriptionStore2026_09_08.test.mjs | 88 ++++++++---------
+ .../screen/ScreenshotDescriptionStore.ts      | 94 +++++++------------
+ 5 files changed, 102 insertions(+), 109 deletions(-)
+
+diff --git a/electron/db/DatabaseManager.ts b/electron/db/DatabaseManager.ts
+index cb5c9042..94df04a4 100644
+--- a/electron/db/DatabaseManager.ts
++++ b/electron/db/DatabaseManager.ts
+@@ -2041,6 +2041,25 @@ export class DatabaseManager {
+             }
+         }
+ 
++        if (version < 35) {
++            console.log('[DatabaseManager] Applying migration v34 → v35: drop persisted screenshot transcriptions');
++            try {
++                this.migrationTransaction(() => {
++                    this.db!.pragma('secure_delete = ON');
++                    // The text of the user's screen is screen data: it now lives in memory
++                    // only (ScreenshotDescriptionStore.ts).
++                    this.db!.exec('DROP TABLE IF EXISTS screenshot_descriptions');
++                });
++                // Rebuild the DB so the dropped transcriptions are not left in free pages.
++                this.db!.exec('VACUUM');
++                try { this.db!.pragma('wal_checkpoint(TRUNCATE)'); } catch { /* non-WAL database */ }
++                this.db!.pragma('user_version = 35');
++            } catch (e) {
++                console.error('[DatabaseManager] v35 screenshot-transcription removal failed (leaving version at 34 to retry next launch):', e);
++                return;
++            }
++        }
++
+         console.log('[DatabaseManager] Migrations completed.');
+     }
+ 
+diff --git a/electron/db/__tests__/MeetingResaveOriginAndVecBlocks2026_10_04.test.mjs b/electron/db/__tests__/MeetingResaveOriginAndVecBlocks2026_10_04.test.mjs
+index 391773c0..7e5cd394 100644
+--- a/electron/db/__tests__/MeetingResaveOriginAndVecBlocks2026_10_04.test.mjs
++++ b/electron/db/__tests__/MeetingResaveOriginAndVecBlocks2026_10_04.test.mjs
+@@ -116,7 +116,7 @@ describe('saved meetings (2026-10-04)', () => {
+     close(); open();
+     const row = dbMgr.getDb().prepare(`SELECT metadata_json FROM ai_interactions WHERE meeting_id = 'm1'`).get();
+     assert.deepEqual(JSON.parse(row.metadata_json), { items: ['x'] });
+-    assert.equal(dbMgr.getDb().pragma('user_version', { simple: true }), 34);
++    assert.equal(dbMgr.getDb().pragma('user_version', { simple: true }), 35);
+     assert.ok(!row.metadata_json.includes('data:image'));
+   });
+ });
+diff --git a/electron/services/__tests__/ScreenMemoryEverySurface2026_11_06.test.mjs b/electron/services/__tests__/ScreenMemoryEverySurface2026_11_06.test.mjs
+index 2ccee3fa..3b857b4b 100644
+--- a/electron/services/__tests__/ScreenMemoryEverySurface2026_11_06.test.mjs
++++ b/electron/services/__tests__/ScreenMemoryEverySurface2026_11_06.test.mjs
+@@ -24,6 +24,7 @@ import { helper, isolateSingletons, userData, dist, require, CRED_SLOT, setScope
+ 
+ const { transcribeScreenForMemory, getBackupScreenRead, getTranscriptionByNames } = require(dist('services/screen/screenTranscription.js'));
+ const { getScreenshotDescription, hashImageSet } = require(dist('services/screen/ScreenshotDescriptionStore.js'));
++const { readImageBytesSync } = require(dist('services/screen/volatileImages.js'));
+ const { SCREEN_BEING_READ, SCREEN_NOT_TRANSCRIBED } = require(dist('services/screen/screenDescription.js'));
+ const { STRUCTURED_EXTRACTION_SYSTEM_PROMPT } = require(dist('services/screen/visionPrompts.js'));
+ const { getConversationState, clearConversationState } = require(dist('context-intelligence/question/conversation-state-store.js'));
+@@ -85,7 +86,8 @@ let sent = [];
+ h.runVisionRequest = async (_id, _userPrompt, systemPrompt, imagePath) => {
+   const kind = systemPrompt === STRUCTURED_EXTRACTION_SYSTEM_PROMPT ? 'transcribe' : 'describe';
+   asked.push(kind);
+-  try { sent.push(crypto.createHash('sha256').update(fs.readFileSync(imagePath)).digest('hex')); } catch { sent.push(null); }
++  // The optimizer's output is held in memory (volatileImages.ts), not on disk: read it from the store.
++  try { sent.push(crypto.createHash('sha256').update(readImageBytesSync(imagePath)).digest('hex')); } catch { sent.push(null); }
+   if (kind === 'transcribe' && transcribeDelayMs) await new Promise((r) => setTimeout(r, transcribeDelayMs));
+   const reply = replies[kind];
+   if (reply === undefined) throw FAIL();
+@@ -132,8 +134,8 @@ describe('the backup read after a failed transcription', () => {
+     assert.deepEqual(reads(), ['transcribe']);
+     assert.equal(backupTried(), false);
+     const stored = getScreenshotDescription(hashImageSet([p]));
+-    // The store is SQLite; under plain Node its native module may not load, and then nothing is stored at all.
+-    if (stored) assert.match(stored.description, /E4012/);
++    // The store is in memory only (ScreenshotDescriptionStore.ts).
++    assert.match(stored.description, /E4012/);
+   });
+ 
+   test('transcription fails: the short read is recorded, and NOT stored as a transcription', async () => {
+diff --git a/electron/services/__tests__/ScreenshotDescriptionStore2026_09_08.test.mjs b/electron/services/__tests__/ScreenshotDescriptionStore2026_09_08.test.mjs
+index 3dd07f32..0dbf9582 100644
+--- a/electron/services/__tests__/ScreenshotDescriptionStore2026_09_08.test.mjs
++++ b/electron/services/__tests__/ScreenshotDescriptionStore2026_09_08.test.mjs
+@@ -1,10 +1,9 @@
+-// The screenshot transcription cache, against a REAL sqlite database.
++// The screenshot transcription cache. The text of the user's screen is screen data, so it is
++// held in MEMORY ONLY (no SQLite table, nothing on disk) and bounded. The real DatabaseManager
++// migration chain is run once to prove the old `screenshot_descriptions` table (v31) is
++// dropped by v35, so a profile that already holds transcriptions loses them from disk.
+ //
+-// Every other test in this feature stubs the database away, so the v31
+-// migration and the store's SQL had zero executed coverage. This suite runs the
+-// real DatabaseManager migration chain against a temp userData and writes
+-// through the real store — it runs under the electron runner because
+-// better-sqlite3 is a native module built for Electron's ABI.
++// Runs under the electron runner: better-sqlite3 is built for Electron's ABI.
+ 
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+@@ -17,8 +16,7 @@ import { fileURLToPath } from 'node:url';
+ const require = createRequire(import.meta.url);
+ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+ 
+-// Must be set before DatabaseManager is first required — it resolves its path
+-// once, in the constructor.
++// Must be set before DatabaseManager is first required — it resolves its path once.
+ process.env.NATIVELY_TEST_USERDATA ??= fs.mkdtempSync(path.join(os.tmpdir(), 'screenshot-store-'));
+ 
+ const { DatabaseManager } = require(path.join(root, 'dist-electron/electron/db/DatabaseManager.js'));
+@@ -26,29 +24,31 @@ const store = require(path.join(root, 'dist-electron/electron/services/screen/Sc
+ 
+ const key = (n) => String(n).padStart(64, '0');
+ 
+-test('the v31 migration actually applies, and the store can round-trip through it', () => {
++test('the migration chain applies and v35 leaves NO screenshot_descriptions table behind', () => {
+   const dm = DatabaseManager.getInstance();
+   assert.equal(dm.isAvailable(), true, dm.getInitError()?.message ?? 'database unavailable');
+   const db = dm.getDb();
+-
+   assert.ok(
+-    db.pragma('user_version', { simple: true }) >= 31,
+-    'v31 did not apply — every earlier migration stops the chain on failure, so this also proves none of them broke',
++    db.pragma('user_version', { simple: true }) >= 35,
++    'v35 did not apply — every earlier migration stops the chain on failure, so this also proves none of them broke',
+   );
+-  assert.ok(
++  assert.equal(
+     db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='screenshot_descriptions'").get(),
+-    'the migration stamped its version without creating its table',
++    undefined,
++    'screen transcriptions must not be persisted',
+   );
++});
+ 
++test('a transcription round-trips in memory, and re-describing a screen replaces it', () => {
++  store.clearScreenshotDescriptions();
+   store.putScreenshotDescription(key(1), 'Errors on screen:\nerror LNK2019', 'gemini', 'g-3.7');
+   const row = store.getScreenshotDescription(key(1));
+   assert.match(row.description, /LNK2019/);
+   assert.equal(row.provider, 'gemini');
+ 
+-  // Re-describing the same screen replaces rather than duplicating.
+   store.putScreenshotDescription(key(1), 'a better transcription', 'openai', 'gpt');
+   assert.equal(store.getScreenshotDescription(key(1)).description, 'a better transcription');
+-  assert.equal(db.prepare('SELECT COUNT(*) c FROM screenshot_descriptions WHERE image_sha256 = ?').get(key(1)).c, 1);
++  assert.equal(store.getScreenshotDescription(key(1)).provider, 'openai');
+ });
+ 
+ test('an empty description is never stored, so a failed transcription cannot mask a good one', () => {
+@@ -57,37 +57,37 @@ test('an empty description is never stored, so a failed transcription cannot mas
+   assert.equal(store.getScreenshotDescription(''), null);
+ });
+ 
+-test('the row cap is EXACT even when every write lands in the same millisecond', () => {
+-  const db = DatabaseManager.getInstance().getDb();
+-  db.prepare('DELETE FROM screenshot_descriptions').run();
+-
+-  // The realistic burst. `Date.now()` is millisecond resolution, so writes in a
+-  // loop TIE — and a `created_at < cutoff` prune keeps every tied row. Measured
+-  // before the fix: 601 writes against a cap of 500 left 514 rows, and in the
+-  // limit (all rows one millisecond) nothing prunes at all and "bounded by
+-  // construction" is simply false. The (created_at, rowid) cutoff makes the
+-  // ordering total.
++test('the entry cap is exact and evicts least-recently-USED first', () => {
++  store.clearScreenshotDescriptions();
+   const cap = store.MAX_SCREENSHOT_DESCRIPTIONS;
+-  for (let i = 0; i < cap + 101; i++) store.putScreenshotDescription(key(i), `description ${i}`);
++  for (let i = 0; i < cap; i++) store.putScreenshotDescription(key(i), `description ${i}`);
++  assert.ok(store.getScreenshotDescription(key(0)), 'reading key 0 makes it the most recently used');
++  for (let i = cap; i < cap + 100; i++) store.putScreenshotDescription(key(i), `description ${i}`);
+ 
+-  assert.equal(db.prepare('SELECT COUNT(*) c FROM screenshot_descriptions').get().c, cap);
+-  // Newest kept, oldest evicted.
+-  assert.ok(store.getScreenshotDescription(key(cap + 100)), 'the most recent write must survive its own prune');
+-  assert.equal(store.getScreenshotDescription(key(0)), null, 'the oldest must be gone');
++  assert.ok(store.getScreenshotDescription(key(0)), 'a recently READ entry survives the burst');
++  assert.equal(store.getScreenshotDescription(key(1)), null, 'the least recently used entry was evicted');
++  assert.ok(store.getScreenshotDescription(key(cap + 99)), 'the newest write survives its own eviction pass');
+ });
+ 
+-test('the prune is an index search, not a table scan on every write', () => {
+-  const db = DatabaseManager.getInstance().getDb();
+-  // This runs after every screenshot turn on three paths now, so a full scan
+-  // here is a per-turn cost. The previous `NOT IN (SELECT … LIMIT n)` form
+-  // planned as "SCAN screenshot_descriptions" + "CREATE BLOOM FILTER".
+-  const plan = db.prepare(
+-    `EXPLAIN QUERY PLAN DELETE FROM screenshot_descriptions WHERE (created_at, rowid) < (
+-       SELECT created_at, rowid FROM screenshot_descriptions
+-       ORDER BY created_at DESC, rowid DESC LIMIT 1 OFFSET ?
+-     )`,
+-  ).all(1).map((r) => r.detail).join(' | ');
++test('the character budget bounds memory even for very long transcriptions', () => {
++  store.clearScreenshotDescriptions();
++  const big = 'x'.repeat(Math.floor(store.MAX_SCREENSHOT_DESCRIPTION_CHARS / 3));
++  for (let i = 0; i < 5; i++) store.putScreenshotDescription(key(100 + i), big);
++  assert.equal(store.getScreenshotDescription(key(100)), null, 'oldest dropped to stay inside the budget');
++  assert.ok(store.getScreenshotDescription(key(104)), 'newest kept');
++});
++
++test('clearScreenshotDescriptions forgets everything; state is shared across bundle copies via globalThis', () => {
++  store.putScreenshotDescription(key(200), 'something');
++  const shared = globalThis[Symbol.for('natively.screenshotDescriptions.v1')];
++  assert.ok(shared && shared.rows.size >= 1);
++  store.clearScreenshotDescriptions();
++  assert.equal(shared.rows.size, 0);
++  assert.equal(shared.chars, 0);
++  assert.equal(store.getScreenshotDescription(key(200)), null);
++});
+ 
+-  assert.match(plan, /SEARCH screenshot_descriptions USING COVERING INDEX/);
+-  assert.doesNotMatch(plan, /BLOOM FILTER/);
++test('static guard: the store imports no database and no filesystem writer', () => {
++  const src = fs.readFileSync(path.join(root, 'electron/services/screen/ScreenshotDescriptionStore.ts'), 'utf8');
++  assert.doesNotMatch(src, /DatabaseManager|better-sqlite3|\.prepare\(|writeFile|appendFile/);
+ });
+diff --git a/electron/services/screen/ScreenshotDescriptionStore.ts b/electron/services/screen/ScreenshotDescriptionStore.ts
+index a2c746e3..6b3de700 100644
+--- a/electron/services/screen/ScreenshotDescriptionStore.ts
++++ b/electron/services/screen/ScreenshotDescriptionStore.ts
+@@ -27,8 +27,10 @@ import { zeroBuffer } from '../secureWipe';
+  * closed database must never fail a live answer.
+  */
+ 
+-/** Rows retained. Bounds the table without needing a scheduled sweep. */
++/** Entries retained. Bounds the cache without needing a scheduled sweep. */
+ export const MAX_SCREENSHOT_DESCRIPTIONS = 500;
++/** Total characters retained across entries (a transcription of a busy screen is a few KB). */
++export const MAX_SCREENSHOT_DESCRIPTION_CHARS = 4_000_000;
+ 
+ interface DescriptionRow {
+   description: string;
+@@ -36,20 +38,21 @@ interface DescriptionRow {
+   model: string;
+ }
+ 
+-type SqliteDb = {
+-  prepare(sql: string): {
+-    get(...params: unknown[]): unknown;
+-    run(...params: unknown[]): unknown;
+-  };
+-};
++// IN MEMORY ONLY. A transcription is the text of the user's screen, so it gets the
++// same rule as the pixels (volatileImages.ts): it never reaches disk, and it ends
++// with the process. It used to be a SQLite table (screenshot_descriptions) that
++// outlived the app; migration v35 drops that table and rebuilds the file.
++// State hangs off globalThis because every esbuild entry point inlines its own copy
++// of this module (see volatileImages.ts).
++interface DescState { rows: Map<string, DescriptionRow>; chars: number }
++const STATE_KEY = Symbol.for('natively.screenshotDescriptions.v1');
++const g = globalThis as unknown as Record<symbol, DescState | undefined>;
++const state: DescState = (g[STATE_KEY] ??= { rows: new Map(), chars: 0 });
+ 
+-function db(): SqliteDb | null {
+-  try {
+-    const { DatabaseManager } = require('../../db/DatabaseManager');
+-    return DatabaseManager.getInstance().getDb() ?? null;
+-  } catch {
+-    return null;
+-  }
++/** Forget every cached transcription (quit, "clear session"). */
++export function clearScreenshotDescriptions(): void {
++  state.rows.clear();
++  state.chars = 0;
+ }
+ 
+ /** sha256 of the file's bytes. Null when the file is gone or unreadable — the
+@@ -112,14 +115,12 @@ export async function hashImageFileAsync(imagePath: string): Promise<string | nu
+ 
+ export function getScreenshotDescription(imageSha256: string): DescriptionRow | null {
+   if (!imageSha256) return null;
+-  try {
+-    const row = db()?.prepare(
+-      'SELECT description, provider, model FROM screenshot_descriptions WHERE image_sha256 = ?',
+-    ).get(imageSha256) as DescriptionRow | undefined;
+-    return row?.description ? row : null;
+-  } catch {
+-    return null;
+-  }
++  const row = state.rows.get(imageSha256);
++  if (!row?.description) return null;
++  // Re-insert so the Map's iteration order is recency order (LRU).
++  state.rows.delete(imageSha256);
++  state.rows.set(imageSha256, row);
++  return row;
+ }
+ 
+ export function putScreenshotDescription(
+@@ -129,45 +130,16 @@ export function putScreenshotDescription(
+   model = '',
+ ): void {
+   if (!imageSha256 || !description.trim()) return;
+-  try {
+-    const handle = db();
+-    if (!handle) return;
+-    handle.prepare(
+-      `INSERT INTO screenshot_descriptions (image_sha256, description, provider, model, created_at)
+-       VALUES (?, ?, ?, ?, ?)
+-       ON CONFLICT(image_sha256) DO UPDATE SET
+-         description = excluded.description,
+-         provider    = excluded.provider,
+-         model       = excluded.model,
+-         created_at  = excluded.created_at`,
+-    ).run(imageSha256, description, provider, model, Date.now());
+-    // Pruned on write rather than on a timer: the only moment the table can
+-    // grow is here, so this is the only moment it can need trimming.
+-    //
+-    // The cutoff form, NOT `WHERE image_sha256 NOT IN (SELECT … LIMIT n)`.
+-    // Measured with EXPLAIN QUERY PLAN, the NOT IN version is
+-    // "SCAN screenshot_descriptions" + "CREATE BLOOM FILTER" — a full table
+-    // scan on EVERY write, and this now runs after every screenshot turn on
+-    // three paths. This version is "SEARCH … USING COVERING INDEX".
+-    //
+-    // (created_at, rowid), not created_at alone: Date.now() is millisecond
+-    // resolution, so writes in a burst TIE, and `created_at < cutoff` keeps
+-    // every tied row. Measured, a cap of 500 left 514 rows after 601 rapid
+-    // writes — and in the limit, if every row shares one millisecond, nothing
+-    // is ever pruned and "bounded by construction" is false. rowid makes the
+-    // order total, so the cap is exact: the same 601 writes with ALL timestamps
+-    // identical leave exactly 500.
+-    //
+-    // With fewer than the cap rows the subquery is NULL and the comparison
+-    // matches nothing, which is the intended no-op.
+-    handle.prepare(
+-      `DELETE FROM screenshot_descriptions WHERE (created_at, rowid) < (
+-         SELECT created_at, rowid FROM screenshot_descriptions
+-         ORDER BY created_at DESC, rowid DESC LIMIT 1 OFFSET ?
+-       )`,
+-    ).run(MAX_SCREENSHOT_DESCRIPTIONS - 1);
+-  } catch {
+-    /* cache write is best-effort — never fail the turn that produced it */
++  const old = state.rows.get(imageSha256);
++  if (old) { state.chars -= old.description.length; state.rows.delete(imageSha256); }
++  state.rows.set(imageSha256, { description, provider, model });
++  state.chars += description.length;
++  // Map order is insertion order, so the first key is the least recently used.
++  while (state.rows.size > MAX_SCREENSHOT_DESCRIPTIONS || state.chars > MAX_SCREENSHOT_DESCRIPTION_CHARS) {
++    const oldest = state.rows.keys().next().value;
++    if (oldest === undefined || oldest === imageSha256) break;
++    state.chars -= state.rows.get(oldest)!.description.length;
++    state.rows.delete(oldest);
+   }
+ }
+ 

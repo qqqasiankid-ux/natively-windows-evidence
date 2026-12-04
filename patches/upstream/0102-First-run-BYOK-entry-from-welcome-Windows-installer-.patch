@@ -1,0 +1,296 @@
+From 2c9a7ad03743cb7bb48cd6e49139112ba3d48387 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 00:57:40 -0500
+Subject: [PATCH 102/130] First-run BYOK entry from welcome; Windows installer
+ release workflow
+
+---
+ .github/workflows/release-windows.yml         | 106 ++++++++++++++++++
+ CHANGELOG.md                                  |   2 +
+ docs/audit/2026-12-03-gates-round1.md         |   9 ++
+ scripts/__tests__/packaging-config.test.mjs   |  14 +++
+ .../__tests__/FirstRunByok2026_12_04.test.mjs |  29 +++++
+ src/components/onboarding/WelcomeFlow.tsx     |   9 +-
+ src/components/onboarding/WelcomeScreen.tsx   |  13 ++-
+ src/i18n.onboarding.ts                        |   1 +
+ 8 files changed, 181 insertions(+), 2 deletions(-)
+ create mode 100644 .github/workflows/release-windows.yml
+ create mode 100644 src/components/__tests__/FirstRunByok2026_12_04.test.mjs
+
+diff --git a/.github/workflows/release-windows.yml b/.github/workflows/release-windows.yml
+new file mode 100644
+index 00000000..a970d985
+--- /dev/null
++++ b/.github/workflows/release-windows.yml
+@@ -0,0 +1,106 @@
++name: Release (Windows installers)
++
++# Builds unsigned Windows installers (NSIS setup + portable .exe) on a real
++# Windows host and uploads them. Signing is optional: set CSC_LINK /
++# CSC_KEY_PASSWORD repository secrets and electron-builder signs with the
++# certificate; without them the artifacts are unsigned (SmartScreen will warn).
++#
++# This is the Windows half of the one-command installers: the macOS workflow
++# (release-macos.yml) produces the signed/notarized .dmg on a macOS runner.
++#
++# REQUIRED REPOSITORY SECRETS
++#   SUBMODULE_TOKEN or GH_APP_TOKEN   read access to Natively-AI-assistant/natively-premium
++# OPTIONAL
++#   CSC_LINK, CSC_KEY_PASSWORD        Windows code-signing certificate (.pfx, base64)
++#   GOOGLE_CALENDAR_CLIENT_SECRET     baked into the build for calendar sync
++#   MICROSOFT_CALENDAR_CLIENT_ID/TENANT (repository variables)
++
++on:
++  push:
++    tags:
++      - 'v*'
++  workflow_dispatch: {}
++
++permissions:
++  contents: read
++
++jobs:
++  build-windows:
++    # windows-latest is Windows 11-class; the app also supports Windows 10 (19041+).
++    runs-on: windows-latest
++    timeout-minutes: 120
++    steps:
++      - name: Checkout
++        uses: actions/checkout@v4
++        with:
++          persist-credentials: true
++
++      - name: Detect submodule token
++        id: submodule_token
++        shell: bash
++        env:
++          SUBMODULE_TOKEN: ${{ secrets.SUBMODULE_TOKEN || secrets.GH_APP_TOKEN }}
++        run: |
++          if [ -n "${SUBMODULE_TOKEN:-}" ]; then
++            echo "available=true" >> "$GITHUB_OUTPUT"
++          else
++            echo "available=false" >> "$GITHUB_OUTPUT"
++            echo "::error::A SUBMODULE_TOKEN or GH_APP_TOKEN with access to Natively-AI-assistant/natively-premium is required."
++            exit 1
++          fi
++
++      - name: Checkout premium submodule
++        if: steps.submodule_token.outputs.available == 'true'
++        shell: bash
++        env:
++          SUBMODULE_TOKEN: ${{ secrets.SUBMODULE_TOKEN || secrets.GH_APP_TOKEN }}
++        run: |
++          set -euo pipefail
++          git -c url."https://x-access-token:${SUBMODULE_TOKEN}@github.com/".insteadOf="https://github.com/" \
++              submodule update --init --force -- premium
++          test -f premium/electron/knowledge/CompanyResearchEngine.ts
++
++      - name: Setup Node
++        uses: actions/setup-node@v4
++        with:
++          node-version: '22'
++          cache: 'npm'
++
++      - name: Setup Rust (native module)
++        uses: dtolnay/rust-toolchain@stable
++
++      - name: Install dependencies
++        run: npm ci
++
++      - name: Build renderer + main process + native module
++        env:
++          GOOGLE_CALENDAR_CLIENT_SECRET: ${{ secrets.GOOGLE_CALENDAR_CLIENT_SECRET }}
++          MICROSOFT_CALENDAR_CLIENT_ID: ${{ vars.MICROSOFT_CALENDAR_CLIENT_ID }}
++          MICROSOFT_CALENDAR_TENANT: ${{ vars.MICROSOFT_CALENDAR_TENANT }}
++        run: |
++          npm run build
++          npm run build:electron
++          npm run build:native
++          node scripts/verify-native-arch.js
++
++      - name: Package NSIS setup + portable exe
++        env:
++          CSC_LINK: ${{ secrets.CSC_LINK }}
++          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
++          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
++        run: npx electron-builder --win nsis portable --x64 --publish never
++
++      - name: List artifacts
++        shell: bash
++        run: ls -la release/ && find release -maxdepth 1 -name '*.exe' -o -name '*.yml' -o -name '*.blockmap'
++
++      - name: Upload installers
++        uses: actions/upload-artifact@v4
++        with:
++          name: vexl-windows-x64
++          path: |
++            release/*.exe
++            release/latest.yml
++            release/*.blockmap
++          if-no-files-found: error
++          retention-days: 30
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index e7bbbede..b1a48697 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -6,6 +6,8 @@
+ 
+ - **Per-meeting AI budget** — `sessionTokenCap` (or `NATIVELY_SESSION_TOKEN_CAP`) caps the estimated tokens one meeting may spend. Once reached, automatic and manual AI calls are refused in the main process instead of billed. 0/unset keeps today's unlimited behavior; the ledger is readable over `get-session-budget`.
+ - **Zod IPC validation** — `set-model`, `open-external` and `set-app-api-key` parse their renderer argument with shared schemas (bounded model id; https / macOS-settings URL only; bounded key with no control characters) before the main process uses it.
++- **First-run BYOK path** — the welcome screen now offers “Use my own API keys”, which opens Settings › AI Providers and finishes onboarding, so a fresh install can be set up without a `.env` file or a plan.
++- **Windows installer workflow** — `.github/workflows/release-windows.yml` builds the NSIS setup and portable `.exe` on a Windows host; the macOS workflow already produces the signed, notarized DMG.
+ - **Vexl bundle id** — `build.appId` (and the Windows AUMID, TCC repair id and Homebrew zap paths) is now `ai.vexl.assistant`, no longer the `com.apple.corespeechd` stealth alias. Stored keys survive (safeStorage is keyed by app name); macOS may ask for screen/mic permission once more after the identifier change.
+ - **Vexl brand** — the app now presents as **Vexl** in the UI, Finder/Spotlight, the Windows shortcut, the DMG volume and the docs. The on-disk executable, bundle name and helper names stay the stealth aliases (`corespeechd` / `audiodg`) so a proctoring scanner sees a system daemon, not a product.
+ - **New icon** — a V mark on the app's navy gradient, generated on Apple's icon grid for the bundle, Dock tile, Windows `.ico` and every PNG (`node scripts/generate-brand-icons.mjs`).
+diff --git a/docs/audit/2026-12-03-gates-round1.md b/docs/audit/2026-12-03-gates-round1.md
+index 5b1c7eb5..ab902e56 100644
+--- a/docs/audit/2026-12-03-gates-round1.md
++++ b/docs/audit/2026-12-03-gates-round1.md
+@@ -58,6 +58,15 @@ step with the source and the i18n scan now understands brand-bearing strings.
+ - Still not proven: a live packet capture of a fully booted packaged app
+   (runtime egress from dynamically constructed URLs).
+ 
++## Setup — first-run BYOK + installers
++
++- The welcome screen offers “Use my own API keys”, which opens Settings › AI
++  Providers and finishes onboarding (translated in ru/zh/ja/es). Covered by
++  `FirstRunByok2026_12_04`.
++- `.github/workflows/release-windows.yml` builds the NSIS setup + portable
++  `.exe` on `windows-latest` (optional Authenticode secrets); the macOS
++  workflow builds the signed/notarized DMG. `packaging-config` pins both.
++
+ ## Security — IPC validation
+ 
+ `electron/utils/ipcSchemas.ts` holds shared Zod schemas. `open-external` now
+diff --git a/scripts/__tests__/packaging-config.test.mjs b/scripts/__tests__/packaging-config.test.mjs
+index 7a41cc97..4e6bf1f0 100644
+--- a/scripts/__tests__/packaging-config.test.mjs
++++ b/scripts/__tests__/packaging-config.test.mjs
+@@ -29,6 +29,20 @@ test('no Windows target builds 32-bit (ia32)', () => {
+   }
+ });
+ 
++test('both installers have a release workflow', () => {
++  const mac = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'release-macos.yml'), 'utf8');
++  const win = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'release-windows.yml'), 'utf8');
++  assert.match(mac, /electron-builder --mac/);
++  assert.match(mac, /--publish never/);
++  assert.match(win, /runs-on: windows-latest/);
++  assert.match(win, /electron-builder --win nsis portable/);
++  assert.match(win, /actions\/upload-artifact/);
++  assert.match(win, /premium/);
++  // The Windows installer must be the same two targets package.json declares.
++  const targets = (pkg.build?.win?.target ?? []).map((t) => (typeof t === 'string' ? t : t.target));
++  assert.deepEqual(targets, ['nsis', 'portable']);
++});
++
+ test('the TypeScript native compiler is excluded from the shipped app', () => {
+   // `typescript7` is an npm ALIAS (npm:typescript@^7.0.2), so npm never marks the
+   // transitive @typescript/native-preview* packages as dev — electron-builder then
+diff --git a/src/components/__tests__/FirstRunByok2026_12_04.test.mjs b/src/components/__tests__/FirstRunByok2026_12_04.test.mjs
+new file mode 100644
+index 00000000..ba19b373
+--- /dev/null
++++ b/src/components/__tests__/FirstRunByok2026_12_04.test.mjs
+@@ -0,0 +1,29 @@
++// First-run BYOK (section 6): a fresh install can go straight to Settings › AI
++// Providers from the welcome screen — no .env editing, no plan required.
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++
++const HERE = path.dirname(fileURLToPath(import.meta.url));
++const ROOT = path.resolve(HERE, '../../..');
++const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
++
++test('the welcome screen offers the BYOK path', () => {
++  const welcome = read('src/components/onboarding/WelcomeScreen.tsx');
++  assert.match(welcome, /onUseOwnKeys\?: \(\) => void/);
++  assert.match(welcome, /tr\('Use my own API keys'\)/);
++  assert.match(welcome, /onClick=\{onUseOwnKeys\}/);
++});
++
++test('it opens AI Providers and finishes onboarding', () => {
++  const flow = read('src/components/onboarding/WelcomeFlow.tsx');
++  assert.match(flow, /openSettingsTab\?\.\('ai-providers'\)/);
++  assert.match(flow, /<WelcomeLeft onGetStarted=\{startTour\} onUseOwnKeys=\{openOwnKeys\} \/>/);
++});
++
++test('the copy is translated in all four languages', () => {
++  const dict = read('src/i18n.onboarding.ts');
++  assert.match(dict, /'Use my own API keys': \['[^']+', '[^']+', '[^']+', '[^']+'\]/);
++});
+diff --git a/src/components/onboarding/WelcomeFlow.tsx b/src/components/onboarding/WelcomeFlow.tsx
+index be91c1bf..1c1314a6 100644
+--- a/src/components/onboarding/WelcomeFlow.tsx
++++ b/src/components/onboarding/WelcomeFlow.tsx
+@@ -49,6 +49,13 @@ export const WelcomeFlow: React.FC<Props> = ({ onDone }) => {
+     stageEvent('tour', 'completed');
+     onDone();
+   };
++  // First-run BYOK path: open AI Providers, then leave the welcome. The launcher
++  // (and the permissions card) remain underneath.
++  const openOwnKeys = () => {
++    stageEvent('welcome', 'completed');
++    window.electronAPI?.openSettingsTab?.('ai-providers');
++    onDone();
++  };
+ 
+   return (
+     <WelcomeFrame t={t}>
+@@ -68,7 +75,7 @@ export const WelcomeFlow: React.FC<Props> = ({ onDone }) => {
+             className="h-full w-full flex"
+           >
+             {step === 'welcome'
+-              ? <WelcomeLeft onGetStarted={startTour} />
++              ? <WelcomeLeft onGetStarted={startTour} onUseOwnKeys={openOwnKeys} />
+               : <TourLeft tour={tour} onDone={finishTour} />}
+           </motion.div>
+         </AnimatePresence>
+diff --git a/src/components/onboarding/WelcomeScreen.tsx b/src/components/onboarding/WelcomeScreen.tsx
+index 06899d8c..83aa5ef0 100644
+--- a/src/components/onboarding/WelcomeScreen.tsx
++++ b/src/components/onboarding/WelcomeScreen.tsx
+@@ -25,9 +25,11 @@ const PRIVACY_URL = 'https://natively.software/privacy';
+ 
+ interface Props {
+   onGetStarted: () => void;
++  /** Opens Settings › AI Providers and finishes onboarding: BYOK with no .env. */
++  onUseOwnKeys?: () => void;
+ }
+ 
+-export const WelcomeLeft: React.FC<Props> = ({ onGetStarted }) => {
++export const WelcomeLeft: React.FC<Props> = ({ onGetStarted, onUseOwnKeys }) => {
+   const t = useWelcomeTheme();
+   const rise = useRise();
+   const tr = useT();
+@@ -73,6 +75,15 @@ export const WelcomeLeft: React.FC<Props> = ({ onGetStarted }) => {
+             <Play size={12} strokeWidth={2.25} aria-hidden />
+             {tr('Watch a 9-minute demo')}
+           </motion.a>
++          {/* The other first-run path: bring your own provider key. Opens the
++              AI Providers settings tab, so nobody edits a .env file. */}
++          {onUseOwnKeys && (
++            <motion.button {...rise(0.36)} type="button" onClick={onUseOwnKeys}
++              className="underline-offset-2 hover:underline"
++              style={{ marginTop: 2, background: 'none', border: 0, padding: 0, cursor: 'pointer', fontSize: 13, fontWeight: 500, letterSpacing: '-0.005em', color: t.quiet }}>
++              {tr('Use my own API keys')}
++            </motion.button>
++          )}
+         </div>
+         <p style={{ margin: 0, fontSize: 12, lineHeight: 1.5, color: t.faint }}>
+           {fillText(tr('By continuing, you agree to our {terms} and {privacy}.'), {
+diff --git a/src/i18n.onboarding.ts b/src/i18n.onboarding.ts
+index d2fb7396..ed726204 100644
+--- a/src/i18n.onboarding.ts
++++ b/src/i18n.onboarding.ts
+@@ -36,6 +36,7 @@ const ROWS: Record<string, Row> = {
+     'Tus 30 minutos gratis empiezan con tu primera reunión. Sin tarjeta.',
+   ],
+   'Watch a 9-minute demo': ['Смотреть 9-минутное демо', '观看 9 分钟演示', '9 分のデモを見る', 'Ver una demo de 9 minutos'],
++  'Use my own API keys': ['Использовать свои API-ключи', '使用我自己的 API 密钥', '自分の API キーを使う', 'Usar mis propias claves API'],
+   'By continuing, you agree to our {terms} and {privacy}.': [
+     'Продолжая, вы принимаете наши {terms} и {privacy}.',
+     '继续即表示你同意我们的{terms}和{privacy}。',

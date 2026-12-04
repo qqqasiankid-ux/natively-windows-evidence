@@ -1,0 +1,239 @@
+From 334e4a38643dd96259d809be1b27d3a31e42b421 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 08:01:11 -0500
+Subject: [PATCH 123/130] Live-configurable per-meeting AI budget in Settings
+ (bounded, no restart)
+
+---
+ CHANGELOG.md                                  |  2 +-
+ docs/audit/2026-12-03-gates-round1.md         |  2 +-
+ electron/IntelligenceManager.ts               |  4 ++-
+ electron/ipcHandlers.ts                       |  2 +-
+ .../__tests__/IpcSchemaValidation.test.mjs    |  2 ++
+ .../__tests__/SessionTokenBudget.test.mjs     | 11 +++++++
+ electron/services/sessionTokenBudget.ts       |  5 ++++
+ electron/utils/ipcSchemas.ts                  |  8 +++--
+ src/components/SettingsOverlay.tsx            | 29 +++++++++++++++++++
+ .../SessionCapSettingUi2026_12_04.test.mjs    | 22 ++++++++++++++
+ 10 files changed, 81 insertions(+), 6 deletions(-)
+ create mode 100644 src/components/__tests__/SessionCapSettingUi2026_12_04.test.mjs
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index c0f241d0..d3677e1e 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -4,7 +4,7 @@
+ 
+ ### Added
+ 
+-- **Per-meeting AI budget** — `sessionTokenCap` (or `NATIVELY_SESSION_TOKEN_CAP`) caps the estimated tokens one meeting may spend. Once reached, automatic and manual AI calls are refused in the main process instead of billed. 0/unset keeps today's unlimited behavior; the ledger is readable over `get-session-budget`.
++- **Per-meeting AI budget** — `sessionTokenCap` (or `NATIVELY_SESSION_TOKEN_CAP`) caps the estimated tokens one meeting may spend. Once reached, automatic and manual AI calls are refused in the main process instead of billed. It is now a bounded field in Settings › General › Advanced (0 = unlimited), changes apply without a restart, and the ledger is readable over `get-session-budget`.
+ - **Capture harness robustness** — forces a recomposite after lifting protection and ignores wallpaper-tint false positives; final run 0.0% / 99.4% / 99.5% / 0.0%.
+ - **Outbound enforcement (opt-in)** — `NATIVELY_EGRESS_ENFORCE=1` makes the runtime guard refuse any fetch to an unreviewed host with 403 `outbound_blocked`; user-configured provider hosts are registered from their cURL templates. A boot with enforcement enabled completed cleanly.
+ - **Built-brand check** — `npm run verify:brand` scans the production renderer after a build: Vexl must be present and no user-visible “Natively” copy (identifiers/URLs/font names excepted) may survive.
+diff --git a/docs/audit/2026-12-03-gates-round1.md b/docs/audit/2026-12-03-gates-round1.md
+index 0d2ee74e..afc39092 100644
+--- a/docs/audit/2026-12-03-gates-round1.md
++++ b/docs/audit/2026-12-03-gates-round1.md
+@@ -169,7 +169,7 @@ each finalized answer. `sessionTokenCap` / `NATIVELY_SESSION_TOKEN_CAP` (0 =
+ unlimited) gates every paid entry point in `IntelligenceManager` — automatic
+ answers, manual chat, code hint, brainstorm, recap, clarify, follow-ups and live
+ helpers — and records refusals. A new meeting resets the ledger; `get-session-budget`
+-exposes it. Coverage: `SessionTokenBudget` 10/10.
++exposes it, and the cap is editable in Settings (live, no restart). Coverage: `SessionTokenBudget` 10/10.
+ 
+ ## Security — renderer isolation
+ 
+diff --git a/electron/IntelligenceManager.ts b/electron/IntelligenceManager.ts
+index 7b943517..3bd93d49 100644
+--- a/electron/IntelligenceManager.ts
++++ b/electron/IntelligenceManager.ts
+@@ -318,7 +318,9 @@ export class IntelligenceManager extends EventEmitter {
+     }
+ 
+     private aiBudget(): SessionTokenBudget {
+-        if (!this.tokenBudget) this.tokenBudget = new SessionTokenBudget(resolveSessionTokenCap());
++        const cap = resolveSessionTokenCap();
++        if (!this.tokenBudget) this.tokenBudget = new SessionTokenBudget(cap);
++        else this.tokenBudget.setCap(cap); // Settings changes apply without a restart
+         return this.tokenBudget;
+     }
+ 
+diff --git a/electron/ipcHandlers.ts b/electron/ipcHandlers.ts
+index c2513941..2e990478 100644
+--- a/electron/ipcHandlers.ts
++++ b/electron/ipcHandlers.ts
+@@ -462,7 +462,7 @@ export function initializeIpcHandlers(appState: AppState): void {
+ 
+   // Brief me, the daily brief and You owe, the catch-up after back-to-back
+   // meetings, the "Last time" recap and reminder drafts (services/assist).
+-  const RENDERER_SETTING_KEYS = new Set(['isUndetectable', 'stealthProxy', 'disguiseMode', 'examMode', 'examDeliveryMode', 'byokOnly']);
++  const RENDERER_SETTING_KEYS = new Set(['isUndetectable', 'stealthProxy', 'disguiseMode', 'examMode', 'examDeliveryMode', 'byokOnly', 'sessionTokenCap']);
+   safeHandle('get-setting', async (_event, key: string) => {
+     if (!RENDERER_SETTING_KEYS.has(key)) return undefined;
+     return (SettingsManager.getInstance() as any).get(key);
+diff --git a/electron/services/__tests__/IpcSchemaValidation.test.mjs b/electron/services/__tests__/IpcSchemaValidation.test.mjs
+index 9de604fb..3c315db3 100644
+--- a/electron/services/__tests__/IpcSchemaValidation.test.mjs
++++ b/electron/services/__tests__/IpcSchemaValidation.test.mjs
+@@ -47,6 +47,8 @@ describe('renderer settings', () => {
+     assert.deepEqual(parseRendererSetting('disguiseMode', 'terminal'), { key: 'disguiseMode', value: 'terminal' });
+     assert.deepEqual(parseRendererSetting('stealthProxy', 'auto'), { key: 'stealthProxy', value: 'auto' });
+     assert.deepEqual(parseRendererSetting('byokOnly', true), { key: 'byokOnly', value: true });
++    assert.deepEqual(parseRendererSetting('sessionTokenCap', 200000), { key: 'sessionTokenCap', value: 200000 });
++    assert.equal(parseRendererSetting('sessionTokenCap', -1), null);
+     assert.equal(parseRendererSetting('byokOnly', 'yes'), null);
+     assert.equal(parseRendererSetting('isUndetectable', 'yes'), null);
+     assert.equal(parseRendererSetting('disguiseMode', 'bogus'), null);
+diff --git a/electron/services/__tests__/SessionTokenBudget.test.mjs b/electron/services/__tests__/SessionTokenBudget.test.mjs
+index fbd669a7..d49cfbf1 100644
+--- a/electron/services/__tests__/SessionTokenBudget.test.mjs
++++ b/electron/services/__tests__/SessionTokenBudget.test.mjs
+@@ -66,6 +66,17 @@ describe('session token budget', () => {
+     assert.deepEqual(b.snapshot(), { capTokens: 100, spentTokens: 0, remainingTokens: 100, exhausted: false, refusedCalls: 0 });
+   });
+ 
++  test('setCap changes the cap live without losing spend', () => {
++    const b = new SessionTokenBudget(1_000);
++    b.recordAnswer('a'.repeat(4000), '');
++    assert.equal(b.exhausted, true);
++    b.setCap(5_000);
++    assert.equal(b.exhausted, false);
++    assert.equal(b.snapshot().spentTokens, 1000);
++    b.setCap(0);
++    assert.equal(b.enabled, false);
++  });
++
+   test('a nonsense cap falls back to unlimited', () => {
+     assert.equal(new SessionTokenBudget(-5).enabled, false);
+     assert.equal(new SessionTokenBudget(Number.NaN).enabled, false);
+diff --git a/electron/services/sessionTokenBudget.ts b/electron/services/sessionTokenBudget.ts
+index 8f87d487..7d93fe7a 100644
+--- a/electron/services/sessionTokenBudget.ts
++++ b/electron/services/sessionTokenBudget.ts
+@@ -36,6 +36,11 @@ export class SessionTokenBudget {
+     this.capTokens = Number.isFinite(capTokens) && capTokens > 0 ? Math.floor(capTokens) : 0;
+   }
+ 
++  /** Change the cap live (Settings); spend is preserved. */
++  setCap(capTokens: number): void {
++    this.capTokens = Number.isFinite(capTokens) && capTokens > 0 ? Math.floor(capTokens) : 0;
++  }
++
+   get enabled(): boolean {
+     return this.capTokens > 0;
+   }
+diff --git a/electron/utils/ipcSchemas.ts b/electron/utils/ipcSchemas.ts
+index e270f644..21a96332 100644
+--- a/electron/utils/ipcSchemas.ts
++++ b/electron/utils/ipcSchemas.ts
+@@ -35,7 +35,7 @@ export function parseIpc<T>(schema: z.ZodType<T>, value: unknown): T | null {
+ 
+ /** Settings the renderer is allowed to write (mirrors ipcHandlers' allowlist). */
+ export const RendererSettingKeySchema = z.enum([
+-  'isUndetectable', 'stealthProxy', 'disguiseMode', 'examMode', 'examDeliveryMode', 'byokOnly',
++  'isUndetectable', 'stealthProxy', 'disguiseMode', 'examMode', 'examDeliveryMode', 'byokOnly', 'sessionTokenCap',
+ ]);
+ 
+ export const DisguiseModeSchema = z.enum(['none', 'terminal', 'settings', 'activity']);
+@@ -44,13 +44,17 @@ export const DisguiseModeSchema = z.enum(['none', 'terminal', 'settings', 'activ
+ export function parseRendererSetting(
+   keyRaw: unknown,
+   valueRaw: unknown,
+-): { key: z.infer<typeof RendererSettingKeySchema>; value: boolean | string } | null {
++): { key: z.infer<typeof RendererSettingKeySchema>; value: boolean | string | number } | null {
+   const key = parseIpc(RendererSettingKeySchema, keyRaw);
+   if (key === null) return null;
+   if (key === 'isUndetectable' || key === 'examMode' || key === 'byokOnly') {
+     const value = parseIpc(z.boolean(), valueRaw);
+     return value === null ? null : { key, value };
+   }
++  if (key === 'sessionTokenCap') {
++    const value = parseIpc(z.number().int().min(0).max(10_000_000), valueRaw);
++    return value === null ? null : { key, value };
++  }
+   if (key === 'disguiseMode') {
+     const value = parseIpc(DisguiseModeSchema, valueRaw);
+     return value === null ? null : { key, value };
+diff --git a/src/components/SettingsOverlay.tsx b/src/components/SettingsOverlay.tsx
+index 6f25cdd2..ea6ed64d 100644
+--- a/src/components/SettingsOverlay.tsx
++++ b/src/components/SettingsOverlay.tsx
+@@ -815,6 +815,8 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
+     const [usageStatistics, setUsageStatistics] = useState(true);
+     // BYOK-only: managed-backend calls are answered locally; only own keys used.
+     const [byokOnly, setByokOnly] = useState(false);
++    // Estimated tokens one meeting may spend on AI; 0 = unlimited.
++    const [sessionTokenCap, setSessionTokenCap] = useState(0);
+     const [showVerboseToast, setShowVerboseToast] = useState(false);
+     const verboseToastTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+     const [exportingLogs, setExportingLogs] = useState(false);
+@@ -894,6 +896,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
+             window.electronAPI?.getVerboseLogging?.().then(setVerboseLogging).catch(() => { });
+             window.electronAPI?.getUsageStatistics?.().then((v) => setUsageStatistics(v !== false)).catch(() => { });
+             window.electronAPI?.getSetting?.('byokOnly').then((v) => setByokOnly(v === true)).catch(() => { });
++            window.electronAPI?.getSetting?.('sessionTokenCap').then((v) => setSessionTokenCap(Number(v) || 0)).catch(() => { });
+             window.electronAPI?.getAmbientChatEnabled?.().then(setAmbientChatEnabled).catch(() => { });
+             window.electronAPI?.getAutoAnswerEnabled?.().then(setAutoAnswerEnabled).catch(() => { });
+             refreshAutoAnswerAccess();
+@@ -3386,6 +3389,32 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
+                                                         />
+                                                     </div>
+ 
++                                                    {/* Per-meeting AI budget */}
++                                                    <div className="flex items-center justify-between px-4 py-3">
++                                                        <div className="flex items-center gap-4">
++                                                            <div className="w-10 h-10 bg-bg-settings-tile rounded-lg border border-border-subtle text-text-primary flex items-center justify-center shrink-0">
++                                                                <Cpu size={20} />
++                                                            </div>
++                                                            <div>
++                                                                <h3 className="settings-title text-text-primary">{t('Meeting AI budget')}</h3>
++                                                                <p className="text-xs text-text-secondary mt-0.5">
++                                                                    {t('Estimated tokens one meeting may spend on AI. 0 means unlimited.')}
++                                                                </p>
++                                                            </div>
++                                                        </div>
++                                                        <input
++                                                            type="number"
++                                                            min={0}
++                                                            max={10000000}
++                                                            step={1000}
++                                                            aria-label={t('Meeting AI budget')}
++                                                            value={sessionTokenCap}
++                                                            onChange={(e) => setSessionTokenCap(Math.max(0, Math.min(10_000_000, Math.floor(Number(e.target.value) || 0))))}
++                                                            onBlur={() => { window.electronAPI?.setSetting?.('sessionTokenCap', sessionTokenCap)?.catch?.(() => { }); }}
++                                                            className="w-28 bg-bg-toggle-switch border border-border-muted rounded-lg px-2 py-1 text-sm text-text-primary text-right"
++                                                        />
++                                                    </div>
++
+                                                     {/* BYOK only */}
+                                                     <div className="flex items-center justify-between px-4 py-3">
+                                                         <div className="flex items-center gap-4">
+diff --git a/src/components/__tests__/SessionCapSettingUi2026_12_04.test.mjs b/src/components/__tests__/SessionCapSettingUi2026_12_04.test.mjs
+new file mode 100644
+index 00000000..691c50e5
+--- /dev/null
++++ b/src/components/__tests__/SessionCapSettingUi2026_12_04.test.mjs
+@@ -0,0 +1,22 @@
++// The per-meeting AI budget must be configurable in the GUI.
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++
++const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
++const src = fs.readFileSync(path.join(ROOT, 'src/components/SettingsOverlay.tsx'), 'utf8');
++
++test('the settings panel reads and writes sessionTokenCap', () => {
++  assert.match(src, /const \[sessionTokenCap, setSessionTokenCap\] = useState\(0\)/);
++  assert.match(src, /getSetting\?\.\('sessionTokenCap'\)/);
++  assert.match(src, /setSetting\?\.\('sessionTokenCap', sessionTokenCap\)/);
++});
++
++test('the control is bounded and explained', () => {
++  assert.match(src, /min=\{0\}/);
++  assert.match(src, /max=\{10000000\}/);
++  assert.match(src, /t\('Meeting AI budget'\)/);
++  assert.match(src, /0 means unlimited/);
++});

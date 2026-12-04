@@ -1,0 +1,245 @@
+From 763c8bd2f4cd81f5559b55f7699fb7887266afac Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 04:03:35 -0500
+Subject: [PATCH 115/130] BYOK-only managed-host guard (zero managed traffic) +
+ force-add release ledger
+
+---
+ CHANGELOG.md                                  |  1 +
+ docs/release-readiness.md                     | 51 ++++++++++++++++
+ electron/main.ts                              |  3 +
+ electron/services/FunnelTelemetry.ts          |  1 +
+ .../utils/__tests__/ByokOnlyMode.test.mjs     | 61 +++++++++++++++++++
+ electron/utils/byokOnlyMode.ts                | 44 +++++++++++++
+ package.json                                  |  3 +-
+ 7 files changed, 163 insertions(+), 1 deletion(-)
+ create mode 100644 docs/release-readiness.md
+ create mode 100644 electron/utils/__tests__/ByokOnlyMode.test.mjs
+ create mode 100644 electron/utils/byokOnlyMode.ts
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 733c3498..316758b9 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -8,6 +8,7 @@
+ - **Zod IPC validation** — `set-model`, `open-external`, `set-setting`, the id/array channels and every `*-api-key` setter parse their renderer argument with shared schemas (bounded model id; https / macOS-settings URL only; bounded key with no control characters) before the main process uses it.
+ - **First-run BYOK path** — the welcome screen now offers “Use my own API keys”, which opens Settings › AI Providers and finishes onboarding, so a fresh install can be set up without a `.env` file or a plan.
+ - **macOS DMG verified** — built `corespeechd-3.2.1-x64.dmg`, mounted it as **Vexl**, confirmed the app inside is the stealth `corespeechd.app` with bundle id `ai.vexl.assistant`; the Windows workflow builds the `.exe` counterpart.
++- **BYOK-only mode** — `NATIVELY_BYOK_ONLY=1` answers every fetch to `*.natively.software` / `*.natively.workers.dev` locally with 503 `byok_only` (matching an outage, so fallbacks word it normally) and disables funnel telemetry. A 45 s boot with the flag recorded **zero** outbound requests.
+ - **Packaged egress audit** — an Intel `.app` was packaged, identity-verified, booted under Rosetta with the egress ledger, and made 13 requests to only `localhost` (Ollama) and `api.natively.software`.
+ - **CI runs the OS harnesses** — the Windows matrix leg now executes `test:capture:win` (Win32 affinity/toolwindow flags) and both legs run `test:crash` (real BrowserWindow crash → restore), so gate 3/4 evidence is produced on every push instead of only locally.
+ - **Windows capture-affinity check** — `npm run test:capture:win` reads `GetWindowDisplayAffinity` back from the OS (protected 0x11/0x01, control/off 0) and verifies `WS_EX_TOOLWINDOW` and `WS_EX_NOACTIVATE` on non-activating windows; the Windows release workflow runs it on a real host.
+diff --git a/docs/release-readiness.md b/docs/release-readiness.md
+new file mode 100644
+index 00000000..2f30c153
+--- /dev/null
++++ b/docs/release-readiness.md
+@@ -0,0 +1,51 @@
++# Vexl — release readiness
++
++**Brand:** Vexl · **bundle id:** `ai.vexl.assistant` · **on-disk name:** `corespeechd` (macOS) / `audiodg` (Windows) · **version:** 3.2.1
++
++This file is the gate ledger for the production release. Each row names the
++command that proves it and the current evidence. Physical Windows execution and
++kernel-level capture are called out where they are not reproducible from this
++checkout.
++
++## Exit gates
++
++| # | Requirement | Command | Status |
++| --- | --- | --- | --- |
++| 1 | Clean build, strict typecheck, linter, tests = 0 | `npm run verify:gates` | **PASS** — renderer+Electron typecheck, ESLint, all suites (main 18 chunks, lib 3,225, components 964, scripts 405), random crash/stealth harnesses |
++| 2 | Zero plaintext keys; zero non-configured traffic | `npm run verify:privacy`, `npm run verify:outbound`, `npm run audit:egress`, `npm run audit:egress:byok` | **PASS** — real userData scan clean; 49 reviewed origins; dev and packaged boots contacted only reviewed hosts/localhost; BYOK-only boot made zero requests |
++| 3 | Invisible to capture; absent from Dock/Taskbar/switchers | `npm run test:capture` (macOS), `npm run test:capture:win` (Windows), `npm run test:stealth:mac` | **macOS PASS** — protected 0.2% vs control 99.4%, accessory activation policy, sanitized titles. **Windows:** Win32 affinity/toolwindow harness runs in the CI matrix; physical result is produced there |
++| 4 | Display refresh + renderer crash recover stealth and answers | `npm run test:crash`, `DisplayChangeRecovery` tests | **PASS** — answer restored in ~100–220 ms across 3 real crashes; display-change recovery 7/7 |
++| 5 | 0 vision tokens on unchanged screens; bounded payload | `node scripts/bench-token-replay.mjs --frames=20 --scenarios=static,static_noise --strategies=baseline,cross_turn --assert` | **PASS** — 20 captures → 1 send (93%), payload ceiling held, verdicts h/i/j true |
++
++## Installers
++
++- macOS: `npm run dist` on a machine with Xcode 26 / Swift 6.2 and Rust. Builds
++  the stealth `corespeechd.app` inside a **Vexl** DMG. An unsigned Intel DMG was
++  built and identity-verified in this checkout (`electron-builder --mac dmg --x64`
++  with an icon override because the host lacks Xcode 26).
++- Windows: `.github/workflows/release-windows.yml` builds the NSIS setup and
++  portable `.exe` on `windows-latest` (optional Authenticode).
++- Both workflows run `scripts/verify-packaged-identity.mjs` before upload.
++
++## Commands
++
++```bash
++npm run verify:gates      # typecheck + lint + privacy + outbound + all suites + crash/stealth
++npm run test:capture      # live macOS desktopCapturer exclusion (awake display)
++npm run test:capture:win  # Win32 WDA_EXCLUDEFROMCAPTURE + WS_EX_TOOLWINDOW (Windows host)
++npm run test:stealth:mac  # accessory policy + sanitized window titles (macOS)
++npm run audit:egress      # boot with an isolated profile; classify every fetch origin
++npm run verify:audit      # npm audit --omit=dev (currently 0)
++```
++
++## Known environment limits
++
++- This host has no Windows runtime and the configured GitHub token lacks
++  `workflow` scope, so the Windows CI legs were not triggered from here. The
++  harness and both workflows are committed and ready.
++- Full macOS packaging needs Xcode 26 (Parakeet Neural Engine helper, Swift 6.2,
++  Icon Composer). This host has only Command Line Tools; the Intel DMG build
++  used an icon override and skipped the arm64-only helper.
++- Kernel-level capture (capture cards, EDR/DLP, hypervisor recorders) is outside
++  any user-mode API; see the OS-boundary section in
++  `docs/audit/2026-12-03-gates-round1.md`.
+diff --git a/electron/main.ts b/electron/main.ts
+index 84669c42..e32d9669 100644
+--- a/electron/main.ts
++++ b/electron/main.ts
+@@ -16,6 +16,9 @@ import './llm/promptDebug';
+ import './utils/pinUserData';
+ // Opt-in runtime egress ledger (NATIVELY_EGRESS_AUDIT=1); must wrap fetch before any SDK client.
+ import './utils/outboundAudit';
++// BYOK-only mode: answer managed-backend fetches locally (NATIVELY_BYOK_ONLY=1).
++import { BYOK_ONLY, installByokOnlyFetchGuard } from './utils/byokOnlyMode';
++if (BYOK_ONLY()) installByokOnlyFetchGuard();
+ 
+ import { buildEmbeddingConfig } from './rag/embeddingConfigIdentity';
+ import { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, systemPreferences, screen, desktopCapturer, clipboard, globalShortcut } from "electron"
+diff --git a/electron/services/FunnelTelemetry.ts b/electron/services/FunnelTelemetry.ts
+index 2d3690cb..c73239c5 100644
+--- a/electron/services/FunnelTelemetry.ts
++++ b/electron/services/FunnelTelemetry.ts
+@@ -138,6 +138,7 @@ export class FunnelTelemetry {
+     public isEnabled(): boolean {
+         try {
+             if (!usageFlagEnabled(process.env.NATIVELY_FUNNEL_ENABLED)) return false;
++            if (process.env.NATIVELY_BYOK_ONLY === '1') return false; // BYOK-only: no managed traffic
+             // OPT-IN. Remote funnel telemetry is the only traffic that is not
+             // a request the user configured (a provider call, an update check),
+             // so an install must not send it unless the user turned telemetry
+diff --git a/electron/utils/__tests__/ByokOnlyMode.test.mjs b/electron/utils/__tests__/ByokOnlyMode.test.mjs
+new file mode 100644
+index 00000000..fa90f6f4
+--- /dev/null
++++ b/electron/utils/__tests__/ByokOnlyMode.test.mjs
+@@ -0,0 +1,61 @@
++// BYOK-only mode: managed backend hosts are answered locally, never dialled.
++import { test, describe } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++import { isManagedHost, installByokOnlyFetchGuard } from '../../../dist-electron/electron/utils/byokOnlyMode.js';
++
++const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
++
++describe('managed hosts', () => {
++  test('only the vendor managed domains are blocked', () => {
++    assert.equal(isManagedHost('api.natively.software'), true);
++    assert.equal(isManagedHost('us-relay.natively.software'), true);
++    assert.equal(isManagedHost('divine-sun-927d.natively.workers.dev'), true);
++    assert.equal(isManagedHost('api.openai.com'), false);
++    assert.equal(isManagedHost('localhost'), false);
++    assert.equal(isManagedHost('evil-natively.software'), false);
++    assert.equal(isManagedHost('natively.software.example.com'), false);
++  });
++});
++
++describe('fetch guard', () => {
++  test('a managed call returns a local 503 and never reaches the network', async () => {
++    const original = globalThis.fetch;
++    const calls = [];
++    const fake = async (input) => { calls.push(String(input)); return new Response('ok'); };
++    try {
++      installByokOnlyFetchGuard(fake);
++      const res = await globalThis.fetch('https://api.natively.software/v1/pro/verify');
++      assert.equal(res.status, 503);
++      assert.deepEqual(await res.json(), { ok: false, error: 'byok_only' });
++      assert.deepEqual(calls, []);
++    } finally {
++      globalThis.fetch = original;
++      delete globalThis.__nativelyByokGuardInstalled;
++    }
++  });
++
++  test('provider traffic passes through untouched', async () => {
++    const original = globalThis.fetch;
++    const calls = [];
++    const fake = async (input) => { calls.push(String(input)); return new Response('provider'); };
++    try {
++      installByokOnlyFetchGuard(fake);
++      const res = await globalThis.fetch('https://api.openai.com/v1/models');
++      assert.equal(await res.text(), 'provider');
++      assert.deepEqual(calls, ['https://api.openai.com/v1/models']);
++    } finally {
++      globalThis.fetch = original;
++      delete globalThis.__nativelyByokGuardInstalled;
++    }
++  });
++});
++
++test('main installs the guard only when the flag is set, and telemetry honours it', () => {
++  const main = fs.readFileSync(path.join(ROOT, 'electron/main.ts'), 'utf8');
++  const funnel = fs.readFileSync(path.join(ROOT, 'electron/services/FunnelTelemetry.ts'), 'utf8');
++  assert.match(main, /BYOK_ONLY\(\)\) installByokOnlyFetchGuard\(\)/);
++  assert.match(funnel, /NATIVELY_BYOK_ONLY === '1'\) return false/);
++});
+diff --git a/electron/utils/byokOnlyMode.ts b/electron/utils/byokOnlyMode.ts
+new file mode 100644
+index 00000000..eb738806
+--- /dev/null
++++ b/electron/utils/byokOnlyMode.ts
+@@ -0,0 +1,44 @@
++// BYOK-only mode (NATIVELY_BYOK_ONLY=1): no traffic to the managed backend.
++//
++// The app can run entirely on the user's own OpenAI/Anthropic/Gemini/OpenRouter/
++// Ollama keys. In that mode any call to the vendor's managed endpoints is
++// pointless at best and a privacy surprise at worst, so every global `fetch` to
++// a proprietary host is answered locally with 503 `byok_only` — identical in
++// shape to an outage, so existing callers fall back/word the failure as usual.
++//
++// Only the managed hosts are blocked. Provider, OAuth, updater and localhost
++// traffic is untouched. Record-only by default; the switch is explicit.
++
++const MANAGED_HOSTS = [
++  'natively.software',
++  'natively.workers.dev',
++];
++
++export function isManagedHost(host: string): boolean {
++  const h = String(host || '').toLowerCase().replace(/\.$/, '');
++  return MANAGED_HOSTS.some((suffix) => h === suffix || h.endsWith(`.${suffix}`));
++}
++
++/** Wrap fetch so managed hosts never leave the machine. Idempotent. */
++export function installByokOnlyFetchGuard(target: typeof fetch = globalThis.fetch): typeof fetch {
++  if ((globalThis as any).__nativelyByokGuardInstalled) return target;
++  (globalThis as any).__nativelyByokGuardInstalled = true;
++  const wrapped = (async (input: any, init?: any) => {
++    let host = '';
++    try {
++      const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input?.url ?? '';
++      host = new URL(raw).hostname;
++    } catch { /* non-URL input: leave it to the original */ }
++    if (host && isManagedHost(host)) {
++      return new Response(JSON.stringify({ ok: false, error: 'byok_only' }), {
++        status: 503,
++        headers: { 'content-type': 'application/json' },
++      });
++    }
++    return target(input, init);
++  }) as typeof fetch;
++  globalThis.fetch = wrapped;
++  return wrapped;
++}
++
++export const BYOK_ONLY = (): boolean => process.env.NATIVELY_BYOK_ONLY === '1';
+diff --git a/package.json b/package.json
+index 1b432e72..f213779d 100644
+--- a/package.json
++++ b/package.json
+@@ -148,7 +148,8 @@
+     "audit:egress": "node scripts/audit-runtime-egress.mjs",
+     "test:stealth:mac": "node scripts/verify-macos-stealth.mjs --seconds=60",
+     "test:capture:win": "cross-env NATIVELY_CORE_SMOKE=1 npm run build:electron && node scripts/run-electron-check.mjs tests/capture/windows-affinity.check.mjs",
+-    "verify:audit": "npm audit --omit=dev"
++    "verify:audit": "npm audit --omit=dev",
++    "audit:egress:byok": "cross-env NATIVELY_BYOK_ONLY=1 node scripts/audit-runtime-egress.mjs --seconds=45"
+   },
+   "build": {
+     "generateUpdatesFilesForAllChannels": true,

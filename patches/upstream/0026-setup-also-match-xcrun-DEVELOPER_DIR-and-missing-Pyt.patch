@@ -1,0 +1,48 @@
+From 5366666d3ccaaec4962c47e197ff6a8d758e5655 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:31:10 -0500
+Subject: [PATCH 026/130] setup: also match xcrun/DEVELOPER_DIR and
+ missing-Python node-gyp failures in remediation hints
+
+---
+ scripts/__tests__/setup.test.mjs | 5 +++++
+ scripts/setup.mjs                | 5 ++++-
+ 2 files changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/scripts/__tests__/setup.test.mjs b/scripts/__tests__/setup.test.mjs
+index 45ca2ae2..685db12d 100644
+--- a/scripts/__tests__/setup.test.mjs
++++ b/scripts/__tests__/setup.test.mjs
+@@ -49,6 +49,11 @@ test('install failure hints are chosen by platform and by what npm printed, and
+   assert.match(win, /Desktop development with C\+\+/);
+   assert.doesNotMatch(win, /xcode/);
+ 
++  // text captured from a real rebuild with the developer directory missing
++  assert.match(installHints('darwin', 'xcrun: error: missing DEVELOPER_DIR path: /nonexistent\nError: `make` failed with exit code: 1').join('\n'), /xcode-select --install/);
++  assert.match(installHints('win32', 'gyp ERR! find Python Could not find any Python installation to use').join('\n'), /winget install Python/);
++  assert.doesNotMatch(installHints('darwin', 'gyp ERR! find Python Could not find any Python installation to use').join('\n'), /winget/);
++
+   const net = installHints('win32', '[download-models] Error: getaddrinfo ENOTFOUND huggingface.co').join('\n');
+   assert.match(net, /Network failure[\s\S]*proxy/);
+   assert.doesNotMatch(net, /Visual Studio/);
+diff --git a/scripts/setup.mjs b/scripts/setup.mjs
+index 787cc32a..cc07406c 100644
+--- a/scripts/setup.mjs
++++ b/scripts/setup.mjs
+@@ -37,12 +37,15 @@ export function npmInvocation(args, { platform = process.platform, env = process
+ export function installHints(platform, output) {
+   const hints = [];
+   const out = String(output);
+-  if (platform === 'darwin' && /xcode-select|CommandLineTools|gyp ERR! find Xcode|invalid active developer path|clang: error/i.test(out)) {
++  if (platform === 'darwin' && /xcode-select|xcrun: error|CommandLineTools|gyp ERR! find Xcode|invalid active developer path/i.test(out)) {
+     hints.push('Compiler toolchain missing: run `xcode-select --install`, then `npm run setup` again. On Apple Silicon use an arm64 Node (not Rosetta).');
+   }
+   if (platform === 'win32' && /MSB\d{4}|Visual Studio|VCINSTALLDIR|gyp ERR! find VS|MSVC/i.test(out)) {
+     hints.push('C++ toolchain missing: install "Visual Studio Build Tools" with the "Desktop development with C++" workload (and Python 3), then `npm run setup` again.');
+   }
++  if (/gyp ERR! find Python|Could not find any Python|Python is not set/i.test(out)) {
++    hints.push(platform === 'win32' ? 'node-gyp needs Python 3: `winget install Python.Python.3.12`, open a NEW terminal, then `npm run setup` again.' : 'node-gyp needs Python 3: `xcode-select --install` or `brew install python`, then `npm run setup` again.');
++  }
+   if (/ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|getaddrinfo|socket hang up|ERR_SOCKET_TIMEOUT|HTTP 4\d\d|HTTP 5\d\d/i.test(out)) {
+     hints.push('Network failure (npm registry, Electron headers, or the model download from huggingface.co/github.com): check your connection/proxy/VPN and re-run. Verified downloads are kept, so a re-run is cheap.');
+   }

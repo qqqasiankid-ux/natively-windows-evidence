@@ -1,0 +1,33 @@
+From 41c3fa83fd688c554aca0d046217a95721dd087b Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:26:14 -0500
+Subject: [PATCH 077/130] Test: ModelChangedTargeting follows
+ set-natively-api-key -> set-app-api-key and widens the locator window to
+ 2,800
+
+---
+ .../audio/__tests__/ModelChangedTargeting.test.mjs    | 11 ++++++-----
+ 1 file changed, 6 insertions(+), 5 deletions(-)
+
+diff --git a/electron/audio/__tests__/ModelChangedTargeting.test.mjs b/electron/audio/__tests__/ModelChangedTargeting.test.mjs
+index b0fa5934..2d8e9d37 100644
+--- a/electron/audio/__tests__/ModelChangedTargeting.test.mjs
++++ b/electron/audio/__tests__/ModelChangedTargeting.test.mjs
+@@ -51,11 +51,12 @@ test('model-changed call sites use the targeted helper', () => {
+   // the doc comment of the trial runtime-sync helper above it, whose window
+   // holds broadcastCredentialsChanged() (an intentional all-window send) and
+   // the words 'model-changed', which read as a broadcast of model-changed.
+-  for (const needle of ["safeHandle('set-natively-api-key'", "safeHandle('set-model'", "safeHandle('set-default-model'"]) {
+-    // 2,400: set-natively-api-key first decides whether a pasted pack key is
+-    // held beside the plan's key (2026-11-17), which put its model sync just
+-    // past the old 2,000-character window. The pin is unchanged.
+-    const region = extractRegion(ipcSource, needle, 2_400);
++  for (const needle of ["safeHandle('set-app-api-key'", "safeHandle('set-model'", "safeHandle('set-default-model'"]) {
++    // 2,800: set-app-api-key (was set-natively-api-key) first normalizes the
++    // pasted key and decides whether a pack key is held beside the plan's key
++    // (2026-11-17), which put its model sync ~2,610 characters in, past the old
++    // 2,400-character window. The pin is unchanged.
++    const region = extractRegion(ipcSource, needle, 2_800);
+     assert.ok(/appState\.sendModelChanged\s*\(/.test(region), `BUG: ${needle} must use targeted model-changed dispatch.`);
+     assert.ok(!/BrowserWindow\.getAllWindows\s*\(\s*\)[\s\S]*model-changed/.test(region), `BUG: ${needle} must not broadcast model-changed to every BrowserWindow.`);
+   }

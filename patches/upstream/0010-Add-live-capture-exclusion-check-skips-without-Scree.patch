@@ -1,0 +1,203 @@
+From 79e6e18235c7fc0edcd19c3555a0e374efd91121 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:21:22 -0500
+Subject: [PATCH 010/130] Add live capture-exclusion check (skips without
+ Screen Recording permission, never prompts)
+
+---
+ tests/capture/capture-exclusion.check.mjs | 186 ++++++++++++++++++++++
+ 1 file changed, 186 insertions(+)
+ create mode 100644 tests/capture/capture-exclusion.check.mjs
+
+diff --git a/tests/capture/capture-exclusion.check.mjs b/tests/capture/capture-exclusion.check.mjs
+new file mode 100644
+index 00000000..ed6e60a1
+--- /dev/null
++++ b/tests/capture/capture-exclusion.check.mjs
+@@ -0,0 +1,186 @@
++// Live capture-exclusion check for Electron's DOCUMENTED API only:
++//   win.setContentProtection(true)  ->  SetWindowDisplayAffinity (Windows) /
++//   NSWindow.sharingType = NSWindowSharingNone (macOS).
++//
++// Creates two solid-colour windows with unique random colours: a CONTROL
++// (unprotected) and a PROTECTED one (protection applied BEFORE first show, the
++// order the product uses). It captures the primary display with
++// desktopCapturer and counts pixels of each colour.
++//   A. protected colour absent, control colour present       -> PASS
++//   B. protection switched OFF: protected colour now present -> proves A was the
++//      API and not a blind capture (also the "user turned undetectable off" path)
++//   C. protection back ON, window hidden + re-shown          -> absent again
++//
++// Exit codes:
++//   0  PASS, or SKIP (no capture permission / unsupported platform)
++//   1  FAIL (a protected window was captured, or protection could not be lifted)
++//   2  INCONCLUSIVE / setup error (control window not seen, capture timed out)
++//
++// macOS Screen Recording is NEVER requested: getMediaAccessStatus('screen') is
++// read-only, and desktopCapturer is only called when it already says 'granted'.
++// A FAIL on macOS 15+ is a real finding about NSWindowSharingNone vs
++// ScreenCaptureKit, not a harness bug (phase B guards against a blind capture).
++//
++// Run:  env -u ELECTRON_RUN_AS_NODE electron tests/capture/capture-exclusion.check.mjs
++import { randomInt } from 'node:crypto';
++import assert from 'node:assert/strict';
++
++// ---- pure helpers (platform is injected; process.platform is read once, in main)
++
++/** 'run' | 'skip:<reason>' for a platform + the read-only screen permission status. */
++export function precheck(platform, screenStatus) {
++  if (platform !== 'darwin' && platform !== 'win32') return `skip:unsupported platform ${platform}`;
++  if (platform === 'darwin' && screenStatus !== 'granted') {
++    return `skip:macOS Screen Recording permission is '${screenStatus}' for this runner (not prompting)`;
++  }
++  return 'run';
++}
++
++/** A saturated random colour (never grey) so it cannot match ordinary desktop pixels. */
++export function uniqueColour(rand = (n) => randomInt(n)) {
++  for (let i = 0; i < 1000; i++) {
++    const c = [rand(256), rand(256), rand(256)];
++    if (Math.max(...c) - Math.min(...c) >= 150) return c;
++  }
++  return [255, 0, 170];
++}
++
++/** Pixels of a BGRA bitmap within `tol` of rgb `[r,g,b]` on every channel. */
++export function countColour(bgra, [r, g, b], tol = 3) {
++  let n = 0;
++  for (let i = 0; i + 3 < bgra.length; i += 4) {
++    if (Math.abs(bgra[i] - b) <= tol && Math.abs(bgra[i + 1] - g) <= tol && Math.abs(bgra[i + 2] - r) <= tol) n++;
++  }
++  return n;
++}
++
++assert.equal(precheck('darwin', 'granted'), 'run');
++assert.ok(precheck('darwin', 'denied').startsWith('skip:'));
++assert.ok(precheck('darwin', 'not-determined').startsWith('skip:'));
++assert.equal(precheck('win32', 'granted'), 'run');
++assert.equal(precheck('win32', 'denied'), 'run'); // Windows has no screen-permission gate
++assert.ok(precheck('linux', 'granted').startsWith('skip:'));
++assert.equal(countColour(Buffer.from([30, 20, 10, 255, 99, 99, 99, 255]), [10, 20, 30]), 1);
++assert.equal(countColour(Buffer.from([31, 20, 10, 255]), [10, 20, 30], 0), 0);
++{
++  const seq = [0, 0, 0, 10, 20, 250]; // grey rejected, then a saturated colour accepted
++  let i = 0;
++  assert.deepEqual(uniqueColour(() => seq[i++ % seq.length]), [10, 20, 250]);
++}
++
++// ---- live part (Electron main process only)
++
++const electron = await import('electron');
++const api = electron.default ?? electron;
++if (!api || typeof api === 'string' || !api.app) {
++  console.error(
++    'capture-exclusion: not running inside Electron (ELECTRON_RUN_AS_NODE is set?). ' +
++      'Run: env -u ELECTRON_RUN_AS_NODE electron tests/capture/capture-exclusion.check.mjs',
++  );
++  process.exit(2);
++}
++const { app, BrowserWindow, desktopCapturer, screen, systemPreferences } = api;
++
++const WIN_W = 240;
++const WIN_H = 160;
++const SETTLE_MS = 1500; // compositor + capture pipeline settle after a show / protection change
++const CAPTURE_TIMEOUT_MS = 10_000;
++const WATCHDOG_MS = 60_000;
++
++const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++const withTimeout = (p, ms, what) =>
++  Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${what} timed out after ${ms}ms`)), ms))]);
++
++function finish(code, line) {
++  console.log(line);
++  process.exitCode = code;
++  app.exit(code); // app.exit (not quit): no window-all-closed dance, no helper left behind
++}
++
++async function makeWindow(rgb, x, y, protect) {
++  const win = new BrowserWindow({
++    x, y, width: WIN_W, height: WIN_H,
++    show: false, frame: false, resizable: false, movable: false, hasShadow: false,
++    focusable: false, skipTaskbar: true, alwaysOnTop: true,
++    backgroundColor: `rgb(${rgb.join(',')})`,
++    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
++  });
++  // The product order: protection first, show second.
++  if (protect) win.setContentProtection(true);
++  await win.loadURL(
++    'data:text/html;charset=utf-8,' +
++      encodeURIComponent(`<!doctype html><body style="margin:0;background:rgb(${rgb.join(',')})"></body>`),
++  );
++  win.showInactive();
++  return win;
++}
++
++async function capture(display) {
++  const scale = display.scaleFactor || 1;
++  const sources = await withTimeout(
++    desktopCapturer.getSources({
++      types: ['screen'],
++      thumbnailSize: { width: Math.round(display.size.width * scale), height: Math.round(display.size.height * scale) },
++    }),
++    CAPTURE_TIMEOUT_MS,
++    'desktopCapturer.getSources',
++  );
++  const src = sources.find((s) => s.display_id === String(display.id)) ?? sources[0];
++  if (!src || src.thumbnail.isEmpty()) throw new Error('capture returned no image');
++  return src.thumbnail.toBitmap(); // BGRA on both supported platforms
++}
++
++async function run() {
++  const status = process.platform === 'darwin' ? systemPreferences.getMediaAccessStatus('screen') : 'n/a';
++  const decision = precheck(process.platform, status);
++  if (decision !== 'run') return finish(0, `SKIPPED: ${decision.slice(5)}`);
++
++  const display = screen.getPrimaryDisplay();
++  const wa = display.workArea;
++  if (wa.width < 2 * WIN_W + 120 || wa.height < WIN_H + 120) return finish(2, 'INCONCLUSIVE: primary work area too small');
++  const scale = display.scaleFactor || 1;
++  const expectedPx = WIN_W * WIN_H * scale * scale;
++
++  const protectedRgb = uniqueColour();
++  let controlRgb = uniqueColour();
++  while (controlRgb.every((v, i) => Math.abs(v - protectedRgb[i]) < 40)) controlRgb = uniqueColour();
++
++  const protectedWin = await makeWindow(protectedRgb, wa.x + 40, wa.y + 60, true);
++  const controlWin = await makeWindow(controlRgb, wa.x + 40 + WIN_W + 40, wa.y + 60, false);
++  const seen = async () => {
++    await sleep(SETTLE_MS);
++    const bmp = await capture(display);
++    return { prot: countColour(bmp, protectedRgb) / expectedPx, ctrl: countColour(bmp, controlRgb) / expectedPx };
++  };
++  const pct = (v) => `${(v * 100).toFixed(1)}%`;
++  const fail = [];
++
++  try {
++    const a = await seen();
++    console.log(`A protected on : protected=${pct(a.prot)} control=${pct(a.ctrl)} (of window area)`);
++    if (a.ctrl < 0.4) return finish(2, 'INCONCLUSIVE: control window not visible in the capture (blind capture / wrong display)');
++    if (a.prot > 0.02) fail.push(`A: protected window captured (${pct(a.prot)})`);
++
++    protectedWin.setContentProtection(false);
++    const b = await seen();
++    console.log(`B protection off: protected=${pct(b.prot)} control=${pct(b.ctrl)}`);
++    if (b.prot < 0.4) return finish(fail.length ? 1 : 2, `INCONCLUSIVE: protection lifted but window still not captured (${pct(b.prot)}) — A proves nothing${fail.length ? '; ' + fail.join('; ') : ''}`);
++
++    protectedWin.setContentProtection(true);
++    protectedWin.hide();
++    protectedWin.showInactive();
++    const c = await seen();
++    console.log(`C re-protect + hide/show: protected=${pct(c.prot)} control=${pct(c.ctrl)}`);
++    if (c.prot > 0.02) fail.push(`C: protected window captured after hide/show (${pct(c.prot)})`);
++  } finally {
++    for (const w of [protectedWin, controlWin]) if (!w.isDestroyed()) w.destroy();
++  }
++  if (fail.length) return finish(1, `FAIL: ${fail.join('; ')}`);
++  finish(0, `PASS: setContentProtection hid the window from desktopCapturer on ${process.platform} ` +
++    `${process.getSystemVersion?.() ?? ''} (observed here only; not a guarantee for other capture APIs)`);
++}
++
++app.dock?.hide();
++app.disableHardwareAcceleration();
++setTimeout(() => finish(2, 'INCONCLUSIVE: watchdog timeout'), WATCHDOG_MS).unref();
++app.whenReady().then(run).catch((e) => finish(2, `INCONCLUSIVE: ${e?.stack || e}`));

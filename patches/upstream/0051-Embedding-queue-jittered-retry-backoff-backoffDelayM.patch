@@ -1,0 +1,105 @@
+From 0c68e02f05dc8363d54d81a85e6a074dab09a32d Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 14:35:40 -0500
+Subject: [PATCH 051/130] Embedding queue: jittered retry backoff
+ (backoffDelayMs, same 8 s ceiling), no sleep after the last attempt
+
+---
+ electron/rag/EmbeddingPipeline.ts             | 13 ++++--
+ ...ddingQueueBackoffJitter2026_12_03.test.mjs | 46 +++++++++++++++++++
+ 2 files changed, 54 insertions(+), 5 deletions(-)
+ create mode 100644 electron/rag/__tests__/EmbeddingQueueBackoffJitter2026_12_03.test.mjs
+
+diff --git a/electron/rag/EmbeddingPipeline.ts b/electron/rag/EmbeddingPipeline.ts
+index fc5d0146..b6c007d3 100644
+--- a/electron/rag/EmbeddingPipeline.ts
++++ b/electron/rag/EmbeddingPipeline.ts
+@@ -12,9 +12,12 @@ import { embeddingConfigChanged } from './embeddingConfigIdentity';
+ import { describeEmbeddingProvider, type EmbeddingProviderDescription } from './embeddingStatus';
+ import { IEmbeddingProvider } from './providers/IEmbeddingProvider';
+ import { LocalEmbeddingProvider } from './providers/LocalEmbeddingProvider';
++import { backoffDelayMs } from '../utils/retry';
+ 
+ const MAX_RETRIES = 3;
+ const RETRY_DELAY_BASE_MS = 2000;
++/** The old 2 s * 2^n schedule peaked at 8 s (retry_count <= 2); jitter stays inside that ceiling. */
++const RETRY_DELAY_MAX_MS = 8000;
+ // BUG-5: Maximum time to wait for a single embed() call.
+ // A frozen API (network partition / provider hang) would otherwise lock isProcessing=true
+ // forever, silently stalling the entire pipeline until app restart.
+@@ -944,7 +947,7 @@ export class EmbeddingPipeline {
+                             WHERE id = ?
+                         `).run(Math.min(newRetryCount, MAX_RETRIES), error.message, pending.id);
+                         if (newRetryCount < MAX_RETRIES && !useFallback) {
+-                            await this.delay(RETRY_DELAY_BASE_MS * Math.pow(2, Math.max(0, pending.retry_count)));
++                            await this.delay(backoffDelayMs(pending.retry_count, RETRY_DELAY_BASE_MS, RETRY_DELAY_MAX_MS));
+                         }
+                     } else if (!useFallback && (newRetryCount >= MAX_RETRIES || error?.permanentAuthFailure) && this.fallbackProvider) {
+                         // Primary provider exhausted, or failed with an auth/account error
+@@ -958,10 +961,10 @@ export class EmbeddingPipeline {
+                             WHERE id = ?
+                         `).run(error.message, pending.id);
+ 
+-                        // Exponential backoff (skip for fallback items already reset)
+-                        if (!useFallback) {
+-                            const delay = RETRY_DELAY_BASE_MS * Math.pow(2, pending.retry_count);
+-                            await this.delay(delay);
++                        // Jittered exponential backoff (skip for fallback items already reset, and
++                        // after the last attempt: there is nothing left to wait for).
++                        if (!useFallback && newRetryCount < MAX_RETRIES) {
++                            await this.delay(backoffDelayMs(pending.retry_count, RETRY_DELAY_BASE_MS, RETRY_DELAY_MAX_MS));
+                         }
+                     }
+                 }
+diff --git a/electron/rag/__tests__/EmbeddingQueueBackoffJitter2026_12_03.test.mjs b/electron/rag/__tests__/EmbeddingQueueBackoffJitter2026_12_03.test.mjs
+new file mode 100644
+index 00000000..da77713b
+--- /dev/null
++++ b/electron/rag/__tests__/EmbeddingQueueBackoffJitter2026_12_03.test.mjs
+@@ -0,0 +1,46 @@
++// EmbeddingPipeline queue retry: the backoff between retries of a failing item was
++// the bare 2 s * 2^n, so every install (and every meeting) that failed together
++// retried together against the same rate-limited provider; and the last failed
++// attempt still slept before finding nothing left to retry.
++//
++// Run with: NATIVELY_CORE_SMOKE=1 node scripts/build-electron.js && node --test electron/rag/__tests__/EmbeddingQueueBackoffJitter2026_12_03.test.mjs
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import path from 'node:path';
++import { fileURLToPath, pathToFileURL } from 'node:url';
++import Database from 'better-sqlite3';
++
++const __dirname = path.dirname(fileURLToPath(import.meta.url));
++const { VectorStore } = await import(pathToFileURL(path.resolve(__dirname, '../../../dist-electron/electron/rag/VectorStore.js')).href);
++const { EmbeddingPipeline } = await import(pathToFileURL(path.resolve(__dirname, '../../../dist-electron/electron/rag/EmbeddingPipeline.js')).href);
++
++/** Run one always-failing queue item to exhaustion with Math.random pinned; returns the waits taken. */
++async function waitsFor(random, failure) {
++  const db = new Database(':memory:');
++  db.exec(`
++    CREATE TABLE meetings (id TEXT PRIMARY KEY, embedding_provider TEXT, embedding_dimensions INTEGER, embedding_space TEXT);
++    CREATE TABLE chunks (id INTEGER PRIMARY KEY AUTOINCREMENT, meeting_id TEXT, cleaned_text TEXT, embedding BLOB);
++    CREATE TABLE chunk_summaries (id INTEGER PRIMARY KEY AUTOINCREMENT, meeting_id TEXT, summary_text TEXT, embedding BLOB);
++    CREATE TABLE embedding_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, meeting_id TEXT, chunk_id INTEGER, status TEXT,
++      retry_count INTEGER DEFAULT 0, error_message TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, processed_at TEXT, UNIQUE(meeting_id, chunk_id));
++  `);
++  db.prepare("INSERT INTO embedding_queue (meeting_id, chunk_id, status) VALUES ('m', 1, 'pending')").run();
++  const pipeline = new EmbeddingPipeline(db, new VectorStore(db, ':memory:', '/nonexistent-ext'));
++  const waits = [];
++  pipeline.provider = { name: 'fake', dimensions: 4, space: 'fake:4' };
++  pipeline.embedChunk = async () => { throw Object.assign(new Error('provider down'), failure); };
++  pipeline.delay = (ms) => { waits.push(ms); return Promise.resolve(); };
++  const realRandom = Math.random;
++  Math.random = () => random;
++  const realLog = [console.error, console.log, console.warn];
++  console.error = console.log = console.warn = () => {};
++  try { await pipeline.processQueue(); } finally { Math.random = realRandom; [console.error, console.log, console.warn] = realLog; db.close(); }
++  return waits;
++}
++
++for (const [name, failure] of [['a failing provider', {}], ['an unusable (all-zero) vector', { unusableEmbedding: true }]]) {
++  test(`${name}: the retry wait is jittered into [exp/2, exp], not the bare 2 s * 2^n`, async () => {
++    assert.deepEqual(await waitsFor(0, failure), [1000, 2000], 'lowest draw: half of 2 s, half of 4 s');
++    assert.deepEqual(await waitsFor(1, failure), [2000, 4000], 'highest draw: the old exact schedule is the ceiling');
++  });
++}

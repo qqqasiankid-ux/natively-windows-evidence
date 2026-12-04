@@ -1,0 +1,92 @@
+From 0be3e7e54477e20e8645db3958a452798ad1d240 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 08:47:27 -0500
+Subject: [PATCH 127/130] Live meeting-budget readout (spend + refused calls)
+ in Settings
+
+---
+ CHANGELOG.md                                   |  2 +-
+ src/components/SettingsOverlay.tsx             | 18 +++++++++++++++++-
+ .../SessionCapSettingUi2026_12_04.test.mjs     |  6 ++++++
+ 3 files changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 34e27f56..fc94883f 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -4,7 +4,7 @@
+ 
+ ### Added
+ 
+-- **Per-meeting AI budget** — `sessionTokenCap` (or `NATIVELY_SESSION_TOKEN_CAP`) caps the estimated tokens one meeting may spend. Once reached, automatic and manual AI calls are refused in the main process instead of billed. It is now a bounded field in Settings › General › Advanced (0 = unlimited), changes apply without a restart, and the ledger is readable over `get-session-budget`.
++- **Per-meeting AI budget** — `sessionTokenCap` (or `NATIVELY_SESSION_TOKEN_CAP`) caps the estimated tokens one meeting may spend. Once reached, automatic and manual AI calls are refused in the main process instead of billed. It is now a bounded field in Settings › General › Advanced (0 = unlimited), changes apply without a restart, and the panel also shows live estimated spend and refused-call count from `get-session-budget`.
+ - **getDisplayMedia exclusion test** — `npm run test:capture:gdm` captures the screen through WebRTC and checks the protected/control colours: 0.04% vs 2.97% protected-on, 2.61% when off, 0.04% re-protected. Covers the capture stack `desktopCapturer` does not.
+ - **Capture harness robustness** — forces a recomposite after lifting protection and ignores wallpaper-tint false positives; final run 0.0% / 99.4% / 99.5% / 0.0%.
+ - **BYOK coverage guard** — a test pins live streaming paths for OpenAI, Anthropic, Gemini, OpenRouter and Ollama, plus the fast-model seam covering user endpoints.
+diff --git a/src/components/SettingsOverlay.tsx b/src/components/SettingsOverlay.tsx
+index ea6ed64d..e64a33fc 100644
+--- a/src/components/SettingsOverlay.tsx
++++ b/src/components/SettingsOverlay.tsx
+@@ -817,6 +817,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
+     const [byokOnly, setByokOnly] = useState(false);
+     // Estimated tokens one meeting may spend on AI; 0 = unlimited.
+     const [sessionTokenCap, setSessionTokenCap] = useState(0);
++    const [sessionBudget, setSessionBudget] = useState<{ spentTokens: number; capTokens: number; refusedCalls: number } | null>(null);
+     const [showVerboseToast, setShowVerboseToast] = useState(false);
+     const verboseToastTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+     const [exportingLogs, setExportingLogs] = useState(false);
+@@ -897,6 +898,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
+             window.electronAPI?.getUsageStatistics?.().then((v) => setUsageStatistics(v !== false)).catch(() => { });
+             window.electronAPI?.getSetting?.('byokOnly').then((v) => setByokOnly(v === true)).catch(() => { });
+             window.electronAPI?.getSetting?.('sessionTokenCap').then((v) => setSessionTokenCap(Number(v) || 0)).catch(() => { });
++
+             window.electronAPI?.getAmbientChatEnabled?.().then(setAmbientChatEnabled).catch(() => { });
+             window.electronAPI?.getAutoAnswerEnabled?.().then(setAutoAnswerEnabled).catch(() => { });
+             refreshAutoAnswerAccess();
+@@ -905,7 +907,14 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
+         }
+     }, [isOpen]);
+ 
+-
++    // Per-meeting budget readout: poll while Settings is open.
++    useEffect(() => {
++        if (!isOpen) return;
++        const load = () => { window.electronAPI?.getSessionBudget?.().then((b) => setSessionBudget(b ?? null)).catch(() => { }); };
++        load();
++        const timer = setInterval(load, 5000);
++        return () => clearInterval(timer);
++    }, [isOpen]);
+ 
+     useEffect(() => {
+         if (window.electronAPI?.onUndetectableChanged) {
+@@ -3414,6 +3423,13 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
+                                                             className="w-28 bg-bg-toggle-switch border border-border-muted rounded-lg px-2 py-1 text-sm text-text-primary text-right"
+                                                         />
+                                                     </div>
++                                                    {sessionTokenCap > 0 && (
++                                                        <p className="text-xs text-text-tertiary px-4 pb-2">
++                                                            {sessionBudget
++                                                                ? `${sessionBudget.spentTokens.toLocaleString()} / ${sessionTokenCap.toLocaleString()} ${t('estimated tokens this meeting')}${sessionBudget.refusedCalls ? ` · ${sessionBudget.refusedCalls} ${t('calls refused')}` : ''}`
++                                                                : '—'}
++                                                        </p>
++                                                    )}
+ 
+                                                     {/* BYOK only */}
+                                                     <div className="flex items-center justify-between px-4 py-3">
+diff --git a/src/components/__tests__/SessionCapSettingUi2026_12_04.test.mjs b/src/components/__tests__/SessionCapSettingUi2026_12_04.test.mjs
+index 691c50e5..5a3e2a1b 100644
+--- a/src/components/__tests__/SessionCapSettingUi2026_12_04.test.mjs
++++ b/src/components/__tests__/SessionCapSettingUi2026_12_04.test.mjs
+@@ -14,6 +14,12 @@ test('the settings panel reads and writes sessionTokenCap', () => {
+   assert.match(src, /setSetting\?\.\('sessionTokenCap', sessionTokenCap\)/);
+ });
+ 
++test('the panel shows live spend/refusals from get-session-budget', () => {
++  assert.match(src, /getSessionBudget\?\.\(\)/);
++  assert.match(src, /setInterval\(load, 5000\)/);
++  assert.match(src, /calls refused/);
++});
++
+ test('the control is bounded and explained', () => {
+   assert.match(src, /min=\{0\}/);
+   assert.match(src, /max=\{10000000\}/);

@@ -1,0 +1,184 @@
+From cef1a9c0c285a723340ec53a9e40999d663903ad Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 01:18:13 -0500
+Subject: [PATCH 103/130] Runtime egress evidence (17 reqs / 4 hosts, all
+ reviewed); Zod-validate set-setting
+
+---
+ CHANGELOG.md                                  |  2 +-
+ docs/audit/2026-12-03-gates-round1.md         | 20 +++++++-------
+ electron/ipcHandlers.ts                       | 13 +++++++---
+ .../__tests__/IpcSchemaValidation.test.mjs    | 16 +++++++++++-
+ electron/utils/ipcSchemas.ts                  | 26 +++++++++++++++++++
+ scripts/audit-runtime-egress.mjs              |  2 +-
+ 6 files changed, 63 insertions(+), 16 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index b1a48697..38888f89 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,7 +5,7 @@
+ ### Added
+ 
+ - **Per-meeting AI budget** — `sessionTokenCap` (or `NATIVELY_SESSION_TOKEN_CAP`) caps the estimated tokens one meeting may spend. Once reached, automatic and manual AI calls are refused in the main process instead of billed. 0/unset keeps today's unlimited behavior; the ledger is readable over `get-session-budget`.
+-- **Zod IPC validation** — `set-model`, `open-external` and `set-app-api-key` parse their renderer argument with shared schemas (bounded model id; https / macOS-settings URL only; bounded key with no control characters) before the main process uses it.
++- **Zod IPC validation** — `set-model`, `open-external`, `set-app-api-key` and `set-setting` parse their renderer argument with shared schemas (bounded model id; https / macOS-settings URL only; bounded key with no control characters) before the main process uses it.
+ - **First-run BYOK path** — the welcome screen now offers “Use my own API keys”, which opens Settings › AI Providers and finishes onboarding, so a fresh install can be set up without a `.env` file or a plan.
+ - **Windows installer workflow** — `.github/workflows/release-windows.yml` builds the NSIS setup and portable `.exe` on a Windows host; the macOS workflow already produces the signed, notarized DMG.
+ - **Vexl bundle id** — `build.appId` (and the Windows AUMID, TCC repair id and Homebrew zap paths) is now `ai.vexl.assistant`, no longer the `com.apple.corespeechd` stealth alias. Stored keys survive (safeStorage is keyed by app name); macOS may ask for screen/mic permission once more after the identifier change.
+diff --git a/docs/audit/2026-12-03-gates-round1.md b/docs/audit/2026-12-03-gates-round1.md
+index ab902e56..61bfa9c6 100644
+--- a/docs/audit/2026-12-03-gates-round1.md
++++ b/docs/audit/2026-12-03-gates-round1.md
+@@ -50,13 +50,14 @@ step with the source and the i18n scan now understands brand-bearing strings.
+   classifies each as a provider / OS surface / link / opt-in endpoint. **PASS**.
+   User-configured hosts (custom base URLs, Ollama, extension allowlists) come
+   from settings at runtime and are allowed by construction.
+-- `npm run audit:egress` (new, opt-in): boots the app with an isolated profile
+-  and `NATIVELY_EGRESS_AUDIT=1`, records every global `fetch` origin, and checks
+-  it against the same reviewed inventory. In this checkout the app reaches
+-  credentials with **zero** outbound requests (full window boot needs the
+-  native module built); the harness exits 0 and is ready for a packaged run.
+-- Still not proven: a live packet capture of a fully booted packaged app
+-  (runtime egress from dynamically constructed URLs).
++- `npm run audit:egress` (new): boots the app with an isolated profile and
++  `NATIVELY_EGRESS_AUDIT=1`, records every global `fetch` origin, and checks it
++  against the same reviewed inventory. A 45-second boot recorded **17 requests
++  to 4 hosts** — `localhost` / `127.0.0.1` (local model + phone-mirror calls),
++  `api.natively.software` (one managed call) and one managed edge endpoint.
++  No third-party analytics or unreviewed domain appeared; exit 0.
++- Still not proven: a live packet capture of a *packaged* build (the dev boot
++  above covers the same main-process call sites).
+ 
+ ## Setup — first-run BYOK + installers
+ 
+@@ -117,8 +118,9 @@ exposes it. Coverage: `SessionTokenBudget` 10/10.
+ 
+ `electron/utils/ipcSchemas.ts` holds shared Zod schemas. `open-external` only
+ accepts a bounded https / `x-apple.systempreferences` URL, `set-model` only a
+-bounded model selector, and `set-app-api-key` only a bounded string (empty
+-clears) with no control characters. `IpcSchemaValidation` covers valid/invalid
++bounded model selector, `set-app-api-key` only a bounded string (empty clears)
++with no control characters, and `set-setting` only allowlisted keys with that
++key's own value type (boolean, disguise enum, bounded string). `IpcSchemaValidation` covers valid/invalid
+ inputs and pins all three call sites.
+ 
+ ## Gate 4 — display refresh and renderer crash
+diff --git a/electron/ipcHandlers.ts b/electron/ipcHandlers.ts
+index 7bb64015..36aa5bd0 100644
+--- a/electron/ipcHandlers.ts
++++ b/electron/ipcHandlers.ts
+@@ -13,7 +13,7 @@ import { writeClipboardText } from './services/clipboardText';
+ import { startChatWebSearch } from './services/webSearch/chatWebSearch';
+ import { setOpenAtLogin, getOpenAtLogin } from './utils/windowsTaskbarPolicy';
+ import { normalizeMeetingSurface } from './utils/meetingSurface';
+-import { ApiKeyInputSchema, ExternalUrlSchema, ModelIdSchema, parseIpc } from './utils/ipcSchemas';
++import { ApiKeyInputSchema, ExternalUrlSchema, ModelIdSchema, parseIpc, parseRendererSetting } from './utils/ipcSchemas';
+ import { openInNotepadBlockReason, resumeBlockReason } from './services/meeting/meetingResume';
+ import { micSettingsUri } from '../src/lib/micPermissionPolicy.mjs';
+ import { resolveMacScreenStatus } from '../src/lib/permissionAttentionPolicy.mjs';
+@@ -446,9 +446,14 @@ export function initializeIpcHandlers(appState: AppState): void {
+     if (!RENDERER_SETTING_KEYS.has(key)) return undefined;
+     return (SettingsManager.getInstance() as any).get(key);
+   });
+-  safeHandle('set-setting', async (_event, key: string, value: unknown) => {
+-    if (!RENDERER_SETTING_KEYS.has(key)) return;
+-    (SettingsManager.getInstance() as any).set(key, value);
++  safeHandle('set-setting', async (_event, keyRaw: unknown, valueRaw: unknown) => {
++    // Zod-validated IPC: only allowlisted keys, and only a value of that key's type.
++    const parsed = parseRendererSetting(keyRaw, valueRaw);
++    if (!parsed || !RENDERER_SETTING_KEYS.has(parsed.key)) {
++      console.warn('[IPC] set-setting: invalid key/value refused');
++      return;
++    }
++    (SettingsManager.getInstance() as any).set(parsed.key, parsed.value);
+   });
+ 
+   registerAssistIpc(safeHandle, {
+diff --git a/electron/services/__tests__/IpcSchemaValidation.test.mjs b/electron/services/__tests__/IpcSchemaValidation.test.mjs
+index 1cbde771..6b68d3b4 100644
+--- a/electron/services/__tests__/IpcSchemaValidation.test.mjs
++++ b/electron/services/__tests__/IpcSchemaValidation.test.mjs
+@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
+ 
+ const require = createRequire(import.meta.url);
+ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+-const { ExternalUrlSchema, ModelIdSchema, ApiKeySchema, ApiKeyInputSchema, parseIpc } =
++const { ExternalUrlSchema, ModelIdSchema, ApiKeySchema, ApiKeyInputSchema, parseRendererSetting, parseIpc } =
+   require('../../../dist-electron/electron/utils/ipcSchemas.js');
+ 
+ describe('schemas', () => {
+@@ -40,12 +40,26 @@ describe('schemas', () => {
+   });
+ });
+ 
++describe('renderer settings', () => {
++  test('allowlisted keys accept only their own value type', () => {
++    assert.deepEqual(parseRendererSetting('isUndetectable', true), { key: 'isUndetectable', value: true });
++    assert.deepEqual(parseRendererSetting('examMode', false), { key: 'examMode', value: false });
++    assert.deepEqual(parseRendererSetting('disguiseMode', 'terminal'), { key: 'disguiseMode', value: 'terminal' });
++    assert.deepEqual(parseRendererSetting('stealthProxy', 'auto'), { key: 'stealthProxy', value: 'auto' });
++    assert.equal(parseRendererSetting('isUndetectable', 'yes'), null);
++    assert.equal(parseRendererSetting('disguiseMode', 'bogus'), null);
++    assert.equal(parseRendererSetting('notAKey', true), null);
++    assert.equal(parseRendererSetting('stealthProxy', 'x'.repeat(300)), null);
++  });
++});
++
+ describe('wiring', () => {
+   const ipc = fs.readFileSync(path.join(ROOT, 'electron/ipcHandlers.ts'), 'utf8');
+   test('set-model and open-external parse with the shared schemas', () => {
+     assert.match(ipc, /parseIpc\(ModelIdSchema, modelIdRaw\)/);
+     assert.match(ipc, /parseIpc\(ExternalUrlSchema, urlRaw\)/);
+     assert.match(ipc, /parseIpc\(ApiKeyInputSchema, apiKeyRaw\)/);
++    assert.match(ipc, /parseRendererSetting\(keyRaw, valueRaw\)/);
+     assert.match(ipc, /safeHandle\('open-external'[\s\S]{0,4000}shell\.openExternal\(tagged\.url\)/);
+   });
+ });
+diff --git a/electron/utils/ipcSchemas.ts b/electron/utils/ipcSchemas.ts
+index 084213cb..1e0462ec 100644
+--- a/electron/utils/ipcSchemas.ts
++++ b/electron/utils/ipcSchemas.ts
+@@ -32,3 +32,29 @@ export function parseIpc<T>(schema: z.ZodType<T>, value: unknown): T | null {
+   const result = schema.safeParse(value);
+   return result.success ? result.data : null;
+ }
++
++/** Settings the renderer is allowed to write (mirrors ipcHandlers' allowlist). */
++export const RendererSettingKeySchema = z.enum([
++  'isUndetectable', 'stealthProxy', 'disguiseMode', 'examMode', 'examDeliveryMode',
++]);
++
++export const DisguiseModeSchema = z.enum(['none', 'terminal', 'settings', 'activity']);
++
++/** Validate a renderer settings write by key: booleans, enums, bounded strings. */
++export function parseRendererSetting(
++  keyRaw: unknown,
++  valueRaw: unknown,
++): { key: z.infer<typeof RendererSettingKeySchema>; value: boolean | string } | null {
++  const key = parseIpc(RendererSettingKeySchema, keyRaw);
++  if (key === null) return null;
++  if (key === 'isUndetectable' || key === 'examMode') {
++    const value = parseIpc(z.boolean(), valueRaw);
++    return value === null ? null : { key, value };
++  }
++  if (key === 'disguiseMode') {
++    const value = parseIpc(DisguiseModeSchema, valueRaw);
++    return value === null ? null : { key, value };
++  }
++  const value = parseIpc(z.string().max(256), valueRaw);
++  return value === null ? null : { key, value };
++}
+diff --git a/scripts/audit-runtime-egress.mjs b/scripts/audit-runtime-egress.mjs
+index bf8891ee..0e38650f 100644
+--- a/scripts/audit-runtime-egress.mjs
++++ b/scripts/audit-runtime-egress.mjs
+@@ -74,7 +74,7 @@ for (const row of rows) {
+ }
+ console.log(`[egress] recorded ${rows.length} request(s) to ${byHost.size} host(s)`);
+ for (const [host, count] of [...byHost.entries()].sort((a, b) => b[1] - a[1])) {
+-  console.log(`  ${host} ×${count} ${OUTBOUND_HOSTS.has(host) ? '' : '(UNREVIEWED)'}`);
++  console.log(`  ${host} ×${count} ${isReviewedHost(host) ? '' : '(UNREVIEWED)'}`);
+ }
+ 
+ const unknown = [...byHost.keys()].filter((h) => !isReviewedHost(h));

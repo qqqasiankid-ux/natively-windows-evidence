@@ -1,0 +1,60 @@
+From f74362ed9c574c9d59abc107cad52a482bcc0f8f Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:23:43 -0500
+Subject: [PATCH 072/130] Tests: legacy-import/vec-rebuild/migration-repair
+ open app.db; relax a migration pin for the non-null assertion
+
+---
+ electron/db/__tests__/LegacyMeetingImport2026_10_10.test.mjs  | 2 +-
+ .../__tests__/VecRebuildBoundedAndDeferred2026_10_05.test.mjs | 4 ++--
+ .../__tests__/MigrationDataRepairDecoupled2026_08_22.test.mjs | 2 +-
+ 3 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/electron/db/__tests__/LegacyMeetingImport2026_10_10.test.mjs b/electron/db/__tests__/LegacyMeetingImport2026_10_10.test.mjs
+index 40ec2dbe..4e84759e 100644
+--- a/electron/db/__tests__/LegacyMeetingImport2026_10_10.test.mjs
++++ b/electron/db/__tests__/LegacyMeetingImport2026_10_10.test.mjs
+@@ -446,7 +446,7 @@ describe('meetings in the old profile folder', () => {
+     const result = await importLegacyMeetings(deps(file, { batchSize: 1, pause: async () => { dbMgr.close(); } }));
+ 
+     assert.deepEqual({ status: result.status, imported: result.imported }, { status: 'interrupted', imported: 1 });
+-    const reopened = new Sqlite(path.join(userData, 'natively.db'), { readonly: true });
++    const reopened = new Sqlite(path.join(userData, 'app.db'), { readonly: true });
+     try {
+       assert.deepEqual(reopened.prepare('SELECT id FROM meetings ORDER BY id').all().map((r) => r.id), ['a']);
+       assert.equal(reopened.prepare('SELECT COUNT(*) AS n FROM app_state WHERE key = ?').get(LEGACY_IMPORT_SOURCES_KEY).n, 0, 'the old file is read again next launch');
+diff --git a/electron/db/__tests__/VecRebuildBoundedAndDeferred2026_10_05.test.mjs b/electron/db/__tests__/VecRebuildBoundedAndDeferred2026_10_05.test.mjs
+index 68386a36..4ffe83e4 100644
+--- a/electron/db/__tests__/VecRebuildBoundedAndDeferred2026_10_05.test.mjs
++++ b/electron/db/__tests__/VecRebuildBoundedAndDeferred2026_10_05.test.mjs
+@@ -492,7 +492,7 @@ describe('a profile from a released build', () => {
+     d.prepare(`INSERT INTO vec_summaries_${W}(summary_id, embedding) VALUES (?, ?)`).run(BigInt(sumId), wide(2));
+     d.prepare(`DELETE FROM app_state WHERE key LIKE 'vec_%'`).run();
+     close();
+-    const file = path.join(tmp, 'natively.db');
++    const file = path.join(tmp, 'app.db');
+     const before = fs.statSync(file).size;
+     assert.ok(before > 24 * 1024 * 1024, `precondition: two default blocks (${(before / 1048576).toFixed(1)} MB)`);
+ 
+@@ -703,7 +703,7 @@ describe('wiring', () => {
+   test('the migration no longer copies vectors itself', () => {
+     const src = read('electron/db/DatabaseManager.ts');
+     const block = src.slice(src.indexOf('if (version < 30) {'), src.indexOf('if (version < 31) {'));
+-    assert.match(block, /this\.repairVecTables\(\{ fromMigration: true \}\);\s*\n\s*this\.db\.pragma\('user_version = 30'\);/);
++    assert.match(block, /this\.repairVecTables\(\{ fromMigration: true \}\);\s*\n\s*this\.db!?\.pragma\('user_version = 30'\);/);
+     assert.doesNotMatch(block, /reinsertVectorsFromBlobs|DROP TABLE/);
+   });
+ 
+diff --git a/electron/services/__tests__/MigrationDataRepairDecoupled2026_08_22.test.mjs b/electron/services/__tests__/MigrationDataRepairDecoupled2026_08_22.test.mjs
+index bba1b127..1038053a 100644
+--- a/electron/services/__tests__/MigrationDataRepairDecoupled2026_08_22.test.mjs
++++ b/electron/services/__tests__/MigrationDataRepairDecoupled2026_08_22.test.mjs
+@@ -40,7 +40,7 @@ const Database = require(path.join(root, 'node_modules/better-sqlite3'));
+ const sqliteVec = require(path.join(root, 'node_modules/sqlite-vec'));
+ 
+ const MARKER = 'pending_page_count_repair';
+-const dbPath = path.join(userData, 'natively.db');
++const dbPath = path.join(userData, 'app.db');
+ 
+ const openManager = () => { DatabaseManager.instance = undefined; return DatabaseManager.getInstance(); };
+ const raw = () => {

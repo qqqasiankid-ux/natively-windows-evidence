@@ -1,0 +1,27 @@
+From 82e361537a3090c161ae61127e33c9b6edd35bef Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 15:28:53 -0500
+Subject: [PATCH 091/130] Test: Recap/Follow-up error pin widens its window
+ over the exam-mode block ahead of the flush, and asserts the failure is not
+ sent before it
+
+---
+ .../RecapAndFollowUpFailuresAreSaid2026_10_10.test.mjs      | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/electron/services/__tests__/RecapAndFollowUpFailuresAreSaid2026_10_10.test.mjs b/electron/services/__tests__/RecapAndFollowUpFailuresAreSaid2026_10_10.test.mjs
+index 835df661..9ffad7d8 100644
+--- a/electron/services/__tests__/RecapAndFollowUpFailuresAreSaid2026_10_10.test.mjs
++++ b/electron/services/__tests__/RecapAndFollowUpFailuresAreSaid2026_10_10.test.mjs
+@@ -224,6 +224,10 @@ describe('the overlay takes an empty bubble away when nothing came back', () =>
+   // its token batch, so they opened a new row under the failure line.
+   test('main sends the words that came before a failure first', () => {
+     const main = read('electron/main.ts');
+-    assert.match(main, /this\.intelligenceManager\.on\('error', \(error: Error, mode: string\) => \{[\s\S]{0,420}flushBatchesBeforeFinal\(\)\s*const win = answerWindow\(\)\s*this\.sendToWindow\(win, 'intelligence-error'/);
++    // The window holds the exam-mode mirror/notify block (~835 chars) that now sits ahead of the flush.
++    assert.match(main, /this\.intelligenceManager\.on\('error', \(error: Error, mode: string\) => \{[\s\S]{0,1000}flushBatchesBeforeFinal\(\)\s*const win = answerWindow\(\)\s*this\.sendToWindow\(win, 'intelligence-error'/);
++    // ...and nothing in that block may send the failure before the flush.
++    const handler = main.slice(main.indexOf("this.intelligenceManager.on('error'"));
++    assert.ok(!handler.slice(0, handler.indexOf('flushBatchesBeforeFinal()')).includes("'intelligence-error'"), 'the failure is sent after the flush, never before');
+   });
+ });

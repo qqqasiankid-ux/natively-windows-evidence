@@ -1,0 +1,97 @@
+From ab988c3acd9050b88f5d29fb2958b8072e5c9695 Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 08:27:00 -0500
+Subject: [PATCH 126/130] Pin BYOK provider streaming coverage and fast-model
+ user-endpoint seam
+
+---
+ CHANGELOG.md                                  |  1 +
+ docs/audit/2026-12-03-gates-round1.md         | 16 ++++++++++
+ .../ByokProviderCoverage2026_12_04.test.mjs   | 32 +++++++++++++++++++
+ 3 files changed, 49 insertions(+)
+ create mode 100644 electron/llm/__tests__/ByokProviderCoverage2026_12_04.test.mjs
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index dd1fced8..34e27f56 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -7,6 +7,7 @@
+ - **Per-meeting AI budget** — `sessionTokenCap` (or `NATIVELY_SESSION_TOKEN_CAP`) caps the estimated tokens one meeting may spend. Once reached, automatic and manual AI calls are refused in the main process instead of billed. It is now a bounded field in Settings › General › Advanced (0 = unlimited), changes apply without a restart, and the ledger is readable over `get-session-budget`.
+ - **getDisplayMedia exclusion test** — `npm run test:capture:gdm` captures the screen through WebRTC and checks the protected/control colours: 0.04% vs 2.97% protected-on, 2.61% when off, 0.04% re-protected. Covers the capture stack `desktopCapturer` does not.
+ - **Capture harness robustness** — forces a recomposite after lifting protection and ignores wallpaper-tint false positives; final run 0.0% / 99.4% / 99.5% / 0.0%.
++- **BYOK coverage guard** — a test pins live streaming paths for OpenAI, Anthropic, Gemini, OpenRouter and Ollama, plus the fast-model seam covering user endpoints.
+ - **Build tooling updated** — `@electron/notarize` 3.1.2, `@electron/rebuild` 4.2.1, `@playwright/test` 1.65.2, `@napi-rs/cli` 3.11.1 (production audit remains 0 vulnerabilities; the remaining 8 are build-time dev transitive deps).
+ - **Outbound enforcement (opt-in)** — `NATIVELY_EGRESS_ENFORCE=1` makes the runtime guard refuse any fetch to an unreviewed host with 403 `outbound_blocked`; user-configured provider hosts are registered from their cURL templates. A boot with enforcement enabled completed cleanly.
+ - **Built-brand check** — `npm run verify:brand` scans the production renderer after a build: Vexl must be present and no user-visible “Natively” copy (identifiers/URLs/font names excepted) may survive.
+diff --git a/docs/audit/2026-12-03-gates-round1.md b/docs/audit/2026-12-03-gates-round1.md
+index 913832f1..80bc32c0 100644
+--- a/docs/audit/2026-12-03-gates-round1.md
++++ b/docs/audit/2026-12-03-gates-round1.md
+@@ -102,6 +102,14 @@ workflow runs on `macos-26`, and both release workflows now call
+   `.exe` on `windows-latest` (optional Authenticode secrets); the macOS
+   workflow builds the signed/notarized DMG. `packaging-config` pins both.
+ 
++## BYOK provider coverage
++
++`ByokProviderCoverage` pins a live streaming path for each requested family —
++OpenAI (`streamWithOpenai`/SDK), Anthropic (`streamWithClaude`/SDK), Gemini
++(`streamWithGeminiModel`/SDK), OpenRouter and Ollama — and that the fast-model
++seam still covers user-provided endpoints. The selected model is used for vision
++when it supports images; local models resolve a dedicated vision model.
++
+ ## Security — renderer isolation
+ 
+ `RendererSecurityFlags` scans every `webPreferences` block (10 windows): all
+@@ -181,6 +189,14 @@ answers, manual chat, code hint, brainstorm, recap, clarify, follow-ups and live
+ helpers — and records refusals. A new meeting resets the ledger; `get-session-budget`
+ exposes it, and the cap is editable in Settings (live, no restart). Coverage: `SessionTokenBudget` 10/10.
+ 
++## BYOK provider coverage
++
++`ByokProviderCoverage` pins a live streaming path for each requested family —
++OpenAI (`streamWithOpenai`/SDK), Anthropic (`streamWithClaude`/SDK), Gemini
++(`streamWithGeminiModel`/SDK), OpenRouter and Ollama — and that the fast-model
++seam still covers user-provided endpoints. The selected model is used for vision
++when it supports images; local models resolve a dedicated vision model.
++
+ ## Security — renderer isolation
+ 
+ `RendererSecurityFlags` scans every `webPreferences` block (10 windows): all
+diff --git a/electron/llm/__tests__/ByokProviderCoverage2026_12_04.test.mjs b/electron/llm/__tests__/ByokProviderCoverage2026_12_04.test.mjs
+new file mode 100644
+index 00000000..e23efdb3
+--- /dev/null
++++ b/electron/llm/__tests__/ByokProviderCoverage2026_12_04.test.mjs
+@@ -0,0 +1,32 @@
++// Section 5 BYOK: the five requested provider families must stay wired to a
++// streaming path, and the fast-model seam must keep covering user endpoints.
++import { test, describe } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++
++const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
++const helper = fs.readFileSync(path.join(ROOT, 'electron/LLMHelper.ts'), 'utf8');
++
++describe('BYOK provider families', () => {
++  const expected = {
++    OpenAI: [/streamWithOpenai/, /new OpenAI\(/],
++    Anthropic: [/streamWithClaude/, /@anthropic-ai\/sdk/],
++    Gemini: [/streamWithGeminiModel/, /@google\/genai/],
++    OpenRouter: [/openrouter/i],
++    Ollama: [/streamWithOllama/],
++  };
++  for (const [name, patterns] of Object.entries(expected)) {
++    test(`${name} has a live streaming path`, () => {
++      for (const re of patterns) assert.match(helper, re, `${name}: ${re}`);
++    });
++  }
++});
++
++test('the fast-model seam covers user-provided endpoints, not only Natively', () => {
++  assert.match(helper, /FAST_PICK_USER_ENDPOINT_FAMILIES/);
++  for (const family of ['litellm', 'nvidia_nim', 'openrouter', 'fluxion', 'ninerouter', 'agentrouter']) {
++    assert.match(helper, new RegExp(`'${family}'`), family);
++  }
++});

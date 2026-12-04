@@ -1,0 +1,84 @@
+From 8c0f6aacb3a6bb5fc3e9d81db4a67744623ede0e Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Thu, 3 Dec 2026 13:32:24 -0500
+Subject: [PATCH 031/130] Tests: optimizer output and formula images are held
+ in memory, not on disk
+
+---
+ .../CustomProviderWirePayload2026_09_03.test.mjs |  6 ++++--
+ ...eCaptureUnreadableFormulas2026_10_24.test.mjs | 16 ++++++++++------
+ 2 files changed, 14 insertions(+), 8 deletions(-)
+
+diff --git a/electron/services/__tests__/CustomProviderWirePayload2026_09_03.test.mjs b/electron/services/__tests__/CustomProviderWirePayload2026_09_03.test.mjs
+index 01cc31a4..cc4ec822 100644
+--- a/electron/services/__tests__/CustomProviderWirePayload2026_09_03.test.mjs
++++ b/electron/services/__tests__/CustomProviderWirePayload2026_09_03.test.mjs
+@@ -327,7 +327,9 @@ describe('the optimizer reuse guard', () => {
+     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cpwire-opt-'));
+     const opt = new ImageOptimizer(dir);
+     const first = await opt.optimize(shotPng, { profile: 'balanced', provider: 'custom', cacheKey: 'k1' });
+-    await fs.unlink(first.path);
++    // The optimizer's output is held in memory (volatileImages.ts): "swept" = wiped from the store.
++    const { wipeVolatileImage, isVolatileImage } = require(path.join(repoRoot, 'dist-electron/electron/services/screen/volatileImages.js'));
++    assert.equal(wipeVolatileImage(first.path), true);
+ 
+     await assert.rejects(
+       () => opt.optimize(first.path, { profile: 'balanced', provider: 'custom', cacheKey: 'k2' }),
+@@ -337,7 +339,7 @@ describe('the optimizer reuse guard', () => {
+ 
+     // And a fresh encode from a source that still exists keeps working.
+     const recovered = await opt.optimize(shotPng, { profile: 'balanced', provider: 'custom', cacheKey: 'k3' });
+-    await fs.stat(recovered.path);
++    assert.ok(isVolatileImage(recovered.path));
+     await fs.rm(dir, { recursive: true, force: true });
+   });
+ 
+diff --git a/electron/services/__tests__/PageCaptureUnreadableFormulas2026_10_24.test.mjs b/electron/services/__tests__/PageCaptureUnreadableFormulas2026_10_24.test.mjs
+index 006481b0..e1bae8ca 100644
+--- a/electron/services/__tests__/PageCaptureUnreadableFormulas2026_10_24.test.mjs
++++ b/electron/services/__tests__/PageCaptureUnreadableFormulas2026_10_24.test.mjs
+@@ -587,8 +587,12 @@ describe('main.ts: the extension\'s images come first, a screenshot only without
+ 
+ describe('formula images never push out the user\'s screenshots', () => {
+   let ScreenshotHelper;
++  // Frames are held in memory only (services/screen/volatileImages.ts): "kept" means held, "deleted" means dropped.
++  let held;
+   before(async () => {
+     ({ ScreenshotHelper } = await import(dist('ScreenshotHelper.js')));
++    const vol = await import(dist('services/screen/volatileImages.js'));
++    held = (p) => vol.isVolatileImage(p);
+   });
+   const image = { data: PNG, ext: 'png' };
+ 
+@@ -598,9 +602,9 @@ describe('formula images never push out the user\'s screenshots', () => {
+     for (let i = 0; i < 5; i++) mine.push(await helper.addExternalImage(PNG, 'png'));
+     const sheets = await helper.addFormulaImages([image, image, image]);
+     assert.equal(sheets.length, 3);
+-    assert.ok(sheets.every((p) => path.basename(p).startsWith('formulas-') && fs.existsSync(p)));
++    assert.ok(sheets.every((p) => path.basename(p).startsWith('formulas-') && held(p)));
+     assert.deepEqual(helper.getScreenshotQueue(), mine);
+-    assert.ok(mine.every((p) => fs.existsSync(p)));
++    assert.ok(mine.every((p) => held(p)));
+     helper.clearQueues();
+   });
+ 
+@@ -620,15 +624,15 @@ describe('formula images never push out the user\'s screenshots', () => {
+     assert.equal(helper.formulaRangeOf(d), undefined);
+   });
+ 
+-  test('the newest two captures are kept on disk, older ones deleted, and clearing removes them', async () => {
++  test('the newest two captures are kept in memory, older ones dropped, and clearing removes them', async () => {
+     const helper = new ScreenshotHelper('queue');
+     const first = await helper.addFormulaImages([image]);
+     const second = await helper.addFormulaImages([image, image]);
+     const third = await helper.addFormulaImages([image]);
+-    assert.ok(!fs.existsSync(first[0]));
+-    assert.ok([...second, ...third].every((p) => fs.existsSync(p)));
++    assert.ok(!held(first[0]));
++    assert.ok([...second, ...third].every((p) => held(p)));
+     helper.clearQueues();
+-    await waitFor(() => [...second, ...third].every((p) => !fs.existsSync(p)));
++    await waitFor(() => [...second, ...third].every((p) => !held(p)));
+   });
+ });
+ 

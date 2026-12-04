@@ -1,0 +1,688 @@
+[nativeModuleLoader] Failed to load index.darwin-arm64.node from all 3 candidate paths (darwin arm64, 27.2.1):
+  ~/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Resources/app.asar.unpacked/native-module/index.darwin-arm64.node: Cannot find module '~/Desktop/natively-cluely-ai-assistant-main/node_modules/electron/dist/Electron.app/Contents/Resources/app.asar.unpacked/native-module/index.darwin-arm64.node'
+  ~/Desktop/natively-cluely-ai-assistant-main/native-module/index.darwin-arm64.node: Cannot find module '~/Desktop/natively-cluely-ai-assistant-main/native-module/index.darwin-arm64.node'
+  ~/Desktop/native-module/index.darwin-arm64.node: Cannot find module '~/Desktop/native-module/index.darwin-arm64.node'
+[WindowHelper] isEnvDev: false, isPackaged: false, inAppBundle: true
+◇ injected env (0) from .env // tip: ◈ secrets for agents [www.dotenvx.com]
+◇ injected env (0) from .env // tip: ⌘ override existing { override: true }
+[Fontations] disable-features=FontationsFontBackend,FontationsForSelectedFormats applied (platform=darwin release=27.2.0 override=auto)
+[Main] Knowledge modules not available — profile intelligence disabled.
+(node:91100) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+(Use `Electron --trace-deprecation ...` to show where the warning was created)
+[SettingsManager] Settings loaded successfully { keys: 1 }
+[SettingsManager] Settings loaded
+[Telemetry] sinks: local-jsonl only release=3.2.1
+[CredentialsManager] No stored credentials found
+[CredentialsManager] Initialized
+[AutoAnswer] premium module not available: Auto Answer is off in this build.
+[AutoAnswer] engine=simple (stoppage + judge)
+[AppState] Initialized with isUndetectable=true, disguiseMode=none, verboseLogging=false, ambientChatEnabled=false, autoAnswerEnabled=false
+[ProcessingHelper] GEMINI_API_KEY not found in env (or running packaged). Will try CredentialsManager after ready.
+[LLMHelper] No API key provided. Client will be uninitialized until key is set.
+[SettingsWindowHelper] Setting content protection to: true
+[ModelSelectorWindowHelper] Setting content protection to: true
+[CropperWindowHelper] Creating cropper window with bounds: { x: 0, y: 0, width: 1512, height: 982 } (all screens)
+[CropperWindowHelper] bounds honored (create): { x: 0, y: 0, width: 1512, height: 982 }
+[IntelligenceEngine] Initializing LLMs with LLMHelper
+[LLMHelper] Codex CLI disabled with model: gpt-5.6-luna
+[DatabaseManager] Initializing database at /var/folders/_c/6nhq5ydx3td81ydkv83j01dw0000gn/T/proctor-sim-YInc5T/userdata/app.db
+[DatabaseManager] Directory exists: /var/folders/_c/6nhq5ydx3td81ydkv83j01dw0000gn/T/proctor-sim-YInc5T/userdata
+[DatabaseManager] Directory contents: [
+  'Cache',
+  'Code Cache',
+  'DawnGraphiteCache',
+  'DawnWebGPUCache',
+  'GPUCache',
+  'Local Storage',
+  'Shared Dictionary',
+  'app_debug.log',
+  'lifecycle-marker.json',
+  'logs',
+  'settings.json'
+]
+[DatabaseManager] No existing DB found at /var/folders/_c/6nhq5ydx3td81ydkv83j01dw0000gn/T/proctor-sim-YInc5T/userdata/app.db. Creating new one.
+[DatabaseManager] sqlite-vec extension loaded successfully
+[DatabaseManager] Current schema version: 0
+[DatabaseManager] Applying migration v0 → v1: Initial schema
+[DatabaseManager] Applying migration v1 → v2: Add meetings columns
+[DatabaseManager] Applying migration v4 → v5: Add embedding provider/dimensions columns
+[DatabaseManager] Applying migration v5 → v6: Add app_state table
+[DatabaseManager] Applying migration v6 → v7: Add meeting_id indexes
+[DatabaseManager] Meeting ID indexes created successfully
+[DatabaseManager] Applying migration v7 → v8: Provision per-dimension vec0 tables
+[DatabaseManager] Ensured vec0 tables for dim=768
+[DatabaseManager] Ensured vec0 tables for dim=1536
+[DatabaseManager] Ensured vec0 tables for dim=3072
+[DatabaseManager] v8 migration: per-dimension vec0 tables provisioned
+[DatabaseManager] Applying migration v8 → v9: Ensure per-dimension vec0 tables exist
+[DatabaseManager] v9 migration: all per-dimension vec0 tables verified ✓
+[DatabaseManager] Applying migration v9 → v10: Add UNIQUE constraint to embedding_queue
+[DatabaseManager] v10 migration: embedding_queue UNIQUE constraint added ✓
+[DatabaseManager] Applying migration v10 → v11: Add modes tables
+[DatabaseManager] Applying migration v11 → v12: Seed default General mode note sections
+[DatabaseManager] Applying migration v12 → v13: Backfill missing mode note sections
+[DatabaseManager] Applying migration v13 → v14: Add profile_custom_notes table
+[DatabaseManager] Applying migration v14 → v15: Add profile_persona table
+[DatabaseManager] Applying migration v15 → v16: Add embedding_space column + backfill
+[DatabaseManager] v16 migration: embedding_space backfilled + indexed ✓
+[DatabaseManager] Applying migration v16 → v17: Add summary_status column
+[DatabaseManager] Applying migration v17 → v18: Add compiled_prompt to mode_note_sections
+[DatabaseManager] Applying migration v18 → v19: Add page_count + extracted_page_count to mode_reference_files
+[DatabaseManager] Applying migration v19 → v20: Add OKF knowledge_* tables
+[DatabaseManager] Applying migration v20 → v21: Add knowledge_card_versions table
+[DatabaseManager] Applying migration v21 → v22: Backfill NULL page_count + extracted_page_count on mode_reference_files
+[DatabaseManager] v22 backfill: derived 0 rows from [Page N] markers, heuristically estimated 0 remaining rows
+[DatabaseManager] Applying migration v22 → v23: profile OKF (knowledge_cards.pii)
+[DatabaseManager] Restored the reserved __profile_okf__ mode row (profile Knowledge Packs could not persist without it)
+[DatabaseManager] Applying migration v23 → v24: Context OS assistant_claims + turn_context_contracts
+[DatabaseManager] Applying migration v24 → v25: Add modes.source_contract_json
+[DatabaseManager] Applying migration v25 → v26: Add modes.is_builtin
+[DatabaseManager] Applying migration v26 → v27: usage_outbox
+[DatabaseManager] Applying migration v28 → v29: Repair v22 page_count/extracted_page_count corruption
+[DatabaseManager] v29 repair: re-derived 0 marker-bearing rows, filled 0 extracted_page_count values
+[DatabaseManager] Applying migration v29 → v30: rebuild vec0 tables with cosine distance
+[DatabaseManager] Applying migration v30 → v31: screenshot description cache
+[DatabaseManager] Applying migration v31 → v32: the user's own answers
+[DatabaseManager] Applying migration v32 → v33: where each own answer came from
+[DatabaseManager] Applying migration v33 → v34: remove persisted screenshot previews
+[DatabaseManager] Applying migration v34 → v35: drop persisted screenshot transcriptions
+[DatabaseManager] Migrations completed.
+[VectorStore] Using native sqlite-vec for vector search
+[EmbeddingPipeline] Initializing with config: {
+  openaiKey: false,
+  geminiKey: false,
+  nativelyApiKey: false,
+  ollamaUrl: 'http://localhost:11434',
+  geminiEmbeddingModel: null,
+  geminiEmbeddingDims: null,
+  embeddingMode: 'auto',
+  embeddingProvider: null
+}
+[ModesManager] built-ins established: adopted 1, seeded 8 (sales, recruiting, team-meet, looking-for-work, technical-interview, lecture, seminar, call-center)
+[AppState] RAGManager initialized
+[HindsightManager] Undetectable mode: Skipping auto-start (toggle-off will start it)
+[AutoUpdater] autoDownload=false autoInstallOnAppQuit=false (canAutoInstall=false, signedBuild=true, platform=darwin)
+[AutoUpdater] currentVersion=3.2.1 channel=null feed=github:Natively-AI-assistant/natively-cluely-ai-assistant
+[AutoUpdater] Channel: latest (allowDowngrade=false)
+[IntelligenceEngine] Initializing LLMs with LLMHelper
+[ProcessingHelper] Initializing RAGManager embeddings with available keys
+[EmbeddingPipeline] Config unchanged — skipping re-initialization
+[ProcessingHelper] Retrying pending embeddings...
+[EmbeddingPipeline] No provider, skipping queue processing
+[ModelVersionManager] Running initial model discovery (non-blocking)...
+[ModelVersionManager] 🔍 Starting model discovery...
+[ProcessingHelper] Loading stored Default Model: gemini-3.1-flash-lite
+[LLMHelper] Switched to Model: gemini-3.1-flash-lite
+[LLMHelper] STT Language set to: auto
+[LLMHelper] AI Response Language set to: auto
+[ProviderStatus] ollama missing_optional_dependency Ollama not selected; startup skipped
+[OllamaManager] Skipping Ollama startup; Ollama provider not selected
+[UsageOutbox] enabled — dispatching every 30 s
+[InstallPingManager] Generated new install ID
+App is ready
+[Main] Pre-warming interviewer STT provider...
+[Main] STT provider is 'none' — audio capture will proceed but transcription is disabled.
+[Main] Pre-warming user STT provider...
+[Main] STT provider is 'none' — audio capture will proceed but transcription is disabled.
+[WindowHelper] Icon Path: /Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/assets/icon.png
+[WindowHelper] Start URL: file:///Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/dist/index.html
+[WindowHelper] BrowserWindow created successfully
+[WindowHelper] Overlay interaction policy: passthrough=false hoverInteractive=true
+[WindowHelper] Overlay group welded (pill/toggle are child windows)
+[WindowHelper] Overlay group drag: managed=true welded=true
+[AppState] Applying disguise: none (corespeechd ) on darwin
+[ProctorSim] control channel at /var/folders/_c/6nhq5ydx3td81ydkv83j01dw0000gn/T/proctor-sim-YInc5T/ctl
+[KeybindManager] Registered global shortcut: CommandOrControl+B -> general:toggle-visibility
+[KeybindManager] Registered global shortcut: CommandOrControl+Shift+B -> general:toggle-mouse-passthrough
+[KeybindManager] Registered global shortcut: CommandOrControl+Shift+F12 -> general:panic-hide
+[KeybindManager] Application menu updated
+[SettingsWindowHelper] Creating Settings Window with Content Protection: true
+[ModelSelectorWindowHelper] Creating window with Content Protection: true
+[Main] CalendarManager initialized
+[MeetingPersistence] Checking for unprocessed meetings...
+[MeetingPersistence] No unprocessed meetings found.
+[EmbeddingPipeline] Local fallback provider registered for lazy load (384d)
+[ModelVersionManager] ✅ Discovery complete. No tier changes needed.
+[ModelVersionManager] 📅 Background scheduler started (every ~14 days)
+[ModelVersionManager] Current Model Tiers:
+  --- Vision ---
+  openai: T1=gpt-5.4 | T2=gpt-5.4 | T3=gpt-5.4
+  gemini_flash: T1=gemini-3.8-flash | T2=gemini-3.8-flash | T3=gemini-3.8-flash
+  claude: T1=claude-sonnet-4-6 | T2=claude-sonnet-4-6 | T3=claude-sonnet-4-6
+  gemini_pro: T1=gemini-3.1-pro-preview | T2=gemini-3.1-pro-preview | T3=gemini-3.1-pro-preview
+  groq_llama: T1=qwen/qwen3.8-27b | T2=qwen/qwen3.8-27b | T3=qwen/qwen3.8-27b
+  --- Text ---
+  text_groq: T1=qwen/qwen3.8-27b | T2=qwen/qwen3.8-27b | T3=qwen/qwen3.8-27b
+  text_openai: T1=gpt-5.4 | T2=gpt-5.4 | T3=gpt-5.4
+  text_claude: T1=claude-sonnet-4-6 | T2=claude-sonnet-4-6 | T3=claude-sonnet-4-6
+  text_gemini_flash: T1=gemini-3.8-flash | T2=gemini-3.8-flash | T3=gemini-3.8-flash
+  text_gemini_pro: T1=gemini-3.1-pro-preview | T2=gemini-3.1-pro-preview | T3=gemini-3.1-pro-preview
+  Last discovery: 2026-12-04T20:48:43.667Z
+  Discovery interval: 14 days
+[OllamaBootstrap] Ollama binary not on PATH; skipping spawn (this message is logged at most once per minute per process): ENOENT
+[EmbeddingProviderResolver] Provider ollama unavailable and it was the last candidate.
+[EmbeddingProviderResolver] No cloud/Ollama provider available; using bundled local embedding model lazily
+[EmbeddingProviderResolver] Selected provider: local (384d, lazy load)
+[EmbeddingPipeline] Ready with provider: local (384d)
+[EmbeddingPipeline] Queue empty
+[Renderer:overlay] dom-ready
+[Renderer:overlay-pill] dom-ready
+[Renderer:launcher] dom-ready
+[Renderer:overlay] did-finish-load (bundle evaluated)
+[Renderer:launcher] did-finish-load (bundle evaluated)
+[WindowHelper] loadURL success
+[WindowHelper] applyStealthToWindow unavailable — rebuild native module (npm run build:native) for full stealth
+[Renderer:overlay-pill] did-finish-load (bundle evaluated)
+[WindowHelper] Switching to LAUNCHER (inactive: false)
+[CropperWindowHelper] URL loaded successfully (attempt 1)
+[Renderer:overlay-toggle] dom-ready
+[Renderer:overlay-toggle] did-finish-load (bundle evaluated)
+[IPC] Trial campaign 2026-09-29: reset
+[IPC force-restart-ollama] Ollama not selected — no-op.
+[LLMHelper] Fast Mode: false
+[Init] Screen recording permission status at startup: granted
+[Init] Screen recording permission already resolved: granted
+[Init] Microphone permission status at startup: denied
+[Init] Microphone was previously denied — notifying UI banner.
+[LLMHelper] Switched to Model: gemini-3.1-flash-lite
+[LocalFallbackPreflight] started
+[ProviderStatus] local-embedding ready Packaged local embedding fallback assets are ready
+[ProviderStatus] local-reranker ready Packaged ms-marco-MiniLM-L-6-v2 is ready for offline smart-retrieval
+[ProviderStatus] native-audio ready Packaged native audio + DB + image processing assets are ready
+[LocalFallbackPreflight] passed { checks: 16 }
+[DatabaseManager] Successfully saved meeting demo-meeting
+[DatabaseManager] Seeded demo meeting.
+[launcher] boot reveal complete — background throttling restored
+[AutoUpdater] Undetectable mode: Skipping auto check
+[StabilityHeartbeat] {
+  rssMB: 406.5,
+  heapUsedMB: 44.5,
+  heapTotalMB: 52.8,
+  externalMB: 80.1,
+  arrayBuffersMB: 0,
+  freeMemMB: 130.6,
+  totalMemMB: 32768,
+  uptimeSec: 11,
+  isMeetingActive: false,
+  flags: {
+    ragConfidenceGate: true,
+    ragLocalRerank: true,
+    ragSpeculativeRerank: true,
+    okfKnowledgePacks: true,
+    okfHybridRetrieval: true,
+    jitFinalAnswerEnforced: true,
+    hindsightMemory: false
+  },
+  wal: [ { file: 'app.db-wal', mb: 1.1 } ],
+  procMem: [
+    { type: 'Browser', rssMB: 407, pid: 91100 },
+    { type: 'Tab', rssMB: 260, pid: 91163, win: 'launcher' },
+    { type: 'Tab', rssMB: 181, pid: 91165, win: 'overlay' },
+    { type: 'GPU', rssMB: 132, pid: 91158 },
+    { type: 'Tab', rssMB: 132, pid: 91169, win: 'settings' },
+    { type: 'Tab', rssMB: 129, pid: 91167, win: 'overlay-pill' },
+    { type: 'Tab', rssMB: 128, pid: 91170, win: 'model-selector' },
+    { type: 'Tab', rssMB: 125, pid: 91168, win: 'overlay-toggle' },
+    { type: 'Tab', rssMB: 120, pid: 91162, win: 'cropper' },
+    { type: 'Utility', rssMB: 54, pid: 91159 }
+  ]
+}
+[LocalEmbeddingWorker] Loading ONNX embedding model (multilingual-e5-small) from /Users/quanlovesu/Desktop/natively-cluely-ai-assistant-main/resources/models...
+[LocalEmbeddingWorker] ONNX embedding model loaded successfully (384d, max 512 tokens).
+[ProviderStatus] local-embedding ready Local embedding fallback ready
+[RAGManager] Processing meeting demo-meeting with 14 segments
+[RAGManager] Preprocessed to 13 cleaned segments
+[RAGManager] Created 1 chunks
+[EmbeddingPipeline] Queued 1 chunks + 1 summary for meeting demo-meeting
+[RAGManager] Transcript re-index: examined 1 past meeting(s), re-indexed 1 — complete
+[DatabaseManager] Ensured vec0 tables for dim=384
+[EmbeddingPipeline] Embedded chunk 1 via local
+[EmbeddingPipeline] Embedded summary for meeting demo-meeting via local
+[EmbeddingPipeline] Queue empty
+[StabilityHeartbeat] {
+  rssMB: 833.4,
+  heapUsedMB: 32.3,
+  heapTotalMB: 36.3,
+  externalMB: 53.8,
+  arrayBuffersMB: 0,
+  freeMemMB: 1017,
+  totalMemMB: 32768,
+  uptimeSec: 31,
+  isMeetingActive: false,
+  flags: {
+    ragConfidenceGate: true,
+    ragLocalRerank: true,
+    ragSpeculativeRerank: true,
+    okfKnowledgePacks: true,
+    okfHybridRetrieval: true,
+    jitFinalAnswerEnforced: true,
+    hindsightMemory: false
+  },
+  wal: [ { file: 'app.db-wal', mb: 1.5 } ],
+  procMem: [
+    { type: 'Browser', rssMB: 833, pid: 91100 },
+    { type: 'Tab', rssMB: 227, pid: 91163, win: 'launcher' },
+    { type: 'Tab', rssMB: 155, pid: 91165, win: 'overlay' },
+    { type: 'Tab', rssMB: 118, pid: 91169, win: 'settings' },
+    { type: 'GPU', rssMB: 114, pid: 91158 },
+    { type: 'Tab', rssMB: 114, pid: 91167, win: 'overlay-pill' },
+    { type: 'Tab', rssMB: 114, pid: 91168, win: 'overlay-toggle' },
+    { type: 'Tab', rssMB: 114, pid: 91170, win: 'model-selector' },
+    { type: 'Tab', rssMB: 108, pid: 91162, win: 'cropper' },
+    { type: 'Utility', rssMB: 51, pid: 91159 }
+  ]
+}
+[StabilityHeartbeat] {
+  rssMB: 741.8,
+  heapUsedMB: 32.8,
+  heapTotalMB: 34.8,
+  externalMB: 53.8,
+  arrayBuffersMB: 0,
+  freeMemMB: 615.8,
+  totalMemMB: 32768,
+  uptimeSec: 61,
+  isMeetingActive: false,
+  flags: {
+    ragConfidenceGate: true,
+    ragLocalRerank: true,
+    ragSpeculativeRerank: true,
+    okfKnowledgePacks: true,
+    okfHybridRetrieval: true,
+    jitFinalAnswerEnforced: true,
+    hindsightMemory: false
+  },
+  wal: [ { file: 'app.db-wal', mb: 1.5 } ],
+  procMem: [
+    { type: 'Browser', rssMB: 742, pid: 91100 },
+    { type: 'Tab', rssMB: 189, pid: 91163, win: 'launcher' },
+    { type: 'Tab', rssMB: 129, pid: 91165, win: 'overlay' },
+    { type: 'GPU', rssMB: 108, pid: 91158 },
+    { type: 'Tab', rssMB: 106, pid: 91167, win: 'overlay-pill' },
+    { type: 'Tab', rssMB: 106, pid: 91169, win: 'settings' },
+    { type: 'Tab', rssMB: 103, pid: 91170, win: 'model-selector' },
+    { type: 'Tab', rssMB: 102, pid: 91168, win: 'overlay-toggle' },
+    { type: 'Tab', rssMB: 94, pid: 91162, win: 'cropper' },
+    { type: 'Utility', rssMB: 47, pid: 91159 }
+  ]
+}
+[StabilityHeartbeat] {
+  rssMB: 743,
+  heapUsedMB: 32.5,
+  heapTotalMB: 35,
+  externalMB: 53.8,
+  arrayBuffersMB: 0,
+  freeMemMB: 740.6,
+  totalMemMB: 32768,
+  uptimeSec: 91,
+  isMeetingActive: false,
+  flags: {
+    ragConfidenceGate: true,
+    ragLocalRerank: true,
+    ragSpeculativeRerank: true,
+    okfKnowledgePacks: true,
+    okfHybridRetrieval: true,
+    jitFinalAnswerEnforced: true,
+    hindsightMemory: false
+  },
+  wal: [ { file: 'app.db-wal', mb: 1.5 } ],
+  procMem: [
+    { type: 'Browser', rssMB: 743, pid: 91100 },
+    { type: 'Tab', rssMB: 198, pid: 91163, win: 'launcher' },
+    { type: 'Tab', rssMB: 130, pid: 91165, win: 'overlay' },
+    { type: 'GPU', rssMB: 108, pid: 91158 },
+    { type: 'Tab', rssMB: 107, pid: 91167, win: 'overlay-pill' },
+    { type: 'Tab', rssMB: 106, pid: 91169, win: 'settings' },
+    { type: 'Tab', rssMB: 104, pid: 91170, win: 'model-selector' },
+    { type: 'Tab', rssMB: 102, pid: 91168, win: 'overlay-toggle' },
+    { type: 'Tab', rssMB: 94, pid: 91162, win: 'cropper' },
+    { type: 'Utility', rssMB: 47, pid: 91159 }
+  ]
+}
+[StabilityHeartbeat] {
+  rssMB: 742.5,
+  heapUsedMB: 32.7,
+  heapTotalMB: 34.3,
+  externalMB: 53.8,
+  arrayBuffersMB: 0,
+  freeMemMB: 957.6,
+  totalMemMB: 32768,
+  uptimeSec: 121,
+  isMeetingActive: false,
+  flags: {
+    ragConfidenceGate: true,
+    ragLocalRerank: true,
+    ragSpeculativeRerank: true,
+    okfKnowledgePacks: true,
+    okfHybridRetrieval: true,
+    jitFinalAnswerEnforced: true,
+    hindsightMemory: false
+  },
+  wal: [ { file: 'app.db-wal', mb: 1.5 } ],
+  procMem: [
+    { type: 'Browser', rssMB: 742, pid: 91100 },
+    { type: 'Tab', rssMB: 201, pid: 91163, win: 'launcher' },
+    { type: 'Tab', rssMB: 130, pid: 91165, win: 'overlay' },
+    { type: 'GPU', rssMB: 107, pid: 91158 },
+    { type: 'Tab', rssMB: 107, pid: 91167, win: 'overlay-pill' },
+    { type: 'Tab', rssMB: 107, pid: 91169, win: 'settings' },
+    { type: 'Tab', rssMB: 105, pid: 91170, win: 'model-selector' },
+    { type: 'Tab', rssMB: 103, pid: 91168, win: 'overlay-toggle' },
+    { type: 'Tab', rssMB: 95, pid: 91162, win: 'cropper' },
+    { type: 'Utility', rssMB: 47, pid: 91159 }
+  ]
+}
+[StabilityHeartbeat] {
+  rssMB: 545.3,
+  heapUsedMB: 32.8,
+  heapTotalMB: 34.3,
+  externalMB: 53.8,
+  arrayBuffersMB: 0,
+  freeMemMB: 1004.2,
+  totalMemMB: 32768,
+  uptimeSec: 151,
+  isMeetingActive: false,
+  flags: {
+    ragConfidenceGate: true,
+    ragLocalRerank: true,
+    ragSpeculativeRerank: true,
+    okfKnowledgePacks: true,
+    okfHybridRetrieval: true,
+    jitFinalAnswerEnforced: true,
+    hindsightMemory: false
+  },
+  wal: [ { file: 'app.db-wal', mb: 1.5 } ],
+  procMem: [
+    { type: 'Browser', rssMB: 545, pid: 91100 },
+    { type: 'Tab', rssMB: 202, pid: 91163, win: 'launcher' },
+    { type: 'Tab', rssMB: 130, pid: 91165, win: 'overlay' },
+    { type: 'GPU', rssMB: 109, pid: 91158 },
+    { type: 'Tab', rssMB: 107, pid: 91167, win: 'overlay-pill' },
+    { type: 'Tab', rssMB: 107, pid: 91169, win: 'settings' },
+    { type: 'Tab', rssMB: 105, pid: 91170, win: 'model-selector' },
+    { type: 'Tab', rssMB: 103, pid: 91168, win: 'overlay-toggle' },
+    { type: 'Tab', rssMB: 95, pid: 91162, win: 'cropper' },
+    { type: 'Utility', rssMB: 47, pid: 91159 }
+  ]
+}
+[StabilityHeartbeat] {
+  rssMB: 544.8,
+  heapUsedMB: 33,
+  heapTotalMB: 34.8,
+  externalMB: 53.8,
+  arrayBuffersMB: 0,
+  freeMemMB: 2293.8,
+  totalMemMB: 32768,
+  uptimeSec: 181,
+  isMeetingActive: false,
+  flags: {
+    ragConfidenceGate: true,
+    ragLocalRerank: true,
+    ragSpeculativeRerank: true,
+    okfKnowledgePacks: true,
+    okfHybridRetrieval: true,
+    jitFinalAnswerEnforced: true,
+    hindsightMemory: false
+  },
+  wal: [ { file: 'app.db-wal', mb: 1.5 } ],
+  procMem: [
+    { type: 'Browser', rssMB: 545, pid: 91100 },
+    { type: 'Tab', rssMB: 202, pid: 91163, win: 'launcher' },
+    { type: 'Tab', rssMB: 130, pid: 91165, win: 'overlay' },
+    { type: 'GPU', rssMB: 115, pid: 91158 },
+    { type: 'Tab', rssMB: 107, pid: 91167, win: 'overlay-pill' },
+    { type: 'Tab', rssMB: 107, pid: 91169, win: 'settings' },
+    { type: 'Tab', rssMB: 105, pid: 91170, win: 'model-selector' },
+    { type: 'Tab', rssMB: 103, pid: 91168, win: 'overlay-toggle' },
+    { type: 'Tab', rssMB: 95, pid: 91162, win: 'cropper' },
+    { type: 'Utility', rssMB: 47, pid: 91159 }
+  ]
+}
+[StabilityHeartbeat] {
+  rssMB: 544.8,
+  heapUsedMB: 33.2,
+  heapTotalMB: 34.8,
+  externalMB: 53.8,
+  arrayBuffersMB: 0,
+  freeMemMB: 863.8,
+  totalMemMB: 32768,
+  uptimeSec: 211,
+  isMeetingActive: false,
+  flags: {
+    ragConfidenceGate: true,
+    ragLocalRerank: true,
+    ragSpeculativeRerank: true,
+    okfKnowledgePacks: true,
+    okfHybridRetrieval: true,
+    jitFinalAnswerEnforced: true,
+    hindsightMemory: false
+  },
+  wal: [ { file: 'app.db-wal', mb: 1.5 } ],
+  procMem: [
+    { type: 'Browser', rssMB: 545, pid: 91100 },
+    { type: 'Tab', rssMB: 203, pid: 91163, win: 'launcher' },
+    { type: 'Tab', rssMB: 131, pid: 91165, win: 'overlay' },
+    { type: 'GPU', rssMB: 113, pid: 91158 },
+    { type: 'Tab', rssMB: 107, pid: 91167, win: 'overlay-pill' },
+    { type: 'Tab', rssMB: 107, pid: 91169, win: 'settings' },
+    { type: 'Tab', rssMB: 105, pid: 91170, win: 'model-selector' },
+    { type: 'Tab', rssMB: 103, pid: 91168, win: 'overlay-toggle' },
+    { type: 'Tab', rssMB: 95, pid: 91162, win: 'cropper' },
+    { type: 'Utility', rssMB: 47, pid: 91159 }
+  ]
+}
+[StabilityHeartbeat] {
+  rssMB: 432.7,
+  heapUsedMB: 33.4,
+  heapTotalMB: 34.8,
+  externalMB: 53.9,
+  arrayBuffersMB: 0,
+  freeMemMB: 744.9,
+  totalMemMB: 32768,
+  uptimeSec: 241,
+  isMeetingActive: false,
+  flags: {
+    ragConfidenceGate: true,
+    ragLocalRerank: true,
+    ragSpeculativeRerank: true,
+    okfKnowledgePacks: true,
+    okfHybridRetrieval: true,
+    jitFinalAnswerEnforced: true,
+    hindsightMemory: false
+  },
+  wal: [ { file: 'app.db-wal', mb: 1.5 } ],
+  procMem: [
+    { type: 'Browser', rssMB: 433, pid: 91100 },
+    { type: 'Tab', rssMB: 204, pid: 91163, win: 'launcher' },
+    { type: 'Tab', rssMB: 131, pid: 91165, win: 'overlay' },
+    { type: 'GPU', rssMB: 108, pid: 91158 },
+    { type: 'Tab', rssMB: 107, pid: 91167, win: 'overlay-pill' },
+    { type: 'Tab', rssMB: 107, pid: 91169, win: 'settings' },
+    { type: 'Tab', rssMB: 105, pid: 91170, win: 'model-selector' },
+    { type: 'Tab', rssMB: 103, pid: 91168, win: 'overlay-toggle' },
+    { type: 'Tab', rssMB: 95, pid: 91162, win: 'cropper' },
+    { type: 'Utility', rssMB: 47, pid: 91159 }
+  ]
+}
+[StabilityHeartbeat] {
+  rssMB: 433.8,
+  heapUsedMB: 33.6,
+  heapTotalMB: 36,
+  externalMB: 53.9,
+  arrayBuffersMB: 0,
+  freeMemMB: 1850.1,
+  totalMemMB: 32768,
+  uptimeSec: 271,
+  isMeetingActive: false,
+  flags: {
+    ragConfidenceGate: true,
+    ragLocalRerank: true,
+    ragSpeculativeRerank: true,
+    okfKnowledgePacks: true,
+    okfHybridRetrieval: true,
+    jitFinalAnswerEnforced: true,
+    hindsightMemory: false
+  },
+  wal: [ { file: 'app.db-wal', mb: 1.5 } ],
+  procMem: [
+    { type: 'Browser', rssMB: 434, pid: 91100 },
+    { type: 'Tab', rssMB: 204, pid: 91163, win: 'launcher' },
+    { type: 'Tab', rssMB: 132, pid: 91165, win: 'overlay' },
+    { type: 'GPU', rssMB: 108, pid: 91158 },
+    { type: 'Tab', rssMB: 107, pid: 91167, win: 'overlay-pill' },
+    { type: 'Tab', rssMB: 107, pid: 91169, win: 'settings' },
+    { type: 'Tab', rssMB: 105, pid: 91170, win: 'model-selector' },
+    { type: 'Tab', rssMB: 103, pid: 91168, win: 'overlay-toggle' },
+    { type: 'Tab', rssMB: 95, pid: 91162, win: 'cropper' },
+    { type: 'Utility', rssMB: 47, pid: 91159 }
+  ]
+}
+[StabilityHeartbeat] {
+  rssMB: 428.1,
+  heapUsedMB: 33.7,
+  heapTotalMB: 35.3,
+  externalMB: 53.9,
+  arrayBuffersMB: 0,
+  freeMemMB: 610.1,
+  totalMemMB: 32768,
+  uptimeSec: 301,
+  isMeetingActive: false,
+  flags: {
+    ragConfidenceGate: true,
+    ragLocalRerank: true,
+    ragSpeculativeRerank: true,
+    okfKnowledgePacks: true,
+    okfHybridRetrieval: true,
+    jitFinalAnswerEnforced: true,
+    hindsightMemory: false
+  },
+  wal: [ { file: 'app.db-wal', mb: 1.5 } ],
+  procMem: [
+    { type: 'Browser', rssMB: 428, pid: 91100 },
+    { type: 'Tab', rssMB: 204, pid: 91163, win: 'launcher' },
+    { type: 'Tab', rssMB: 132, pid: 91165, win: 'overlay' },
+    { type: 'GPU', rssMB: 114, pid: 91158 },
+    { type: 'Tab', rssMB: 107, pid: 91167, win: 'overlay-pill' },
+    { type: 'Tab', rssMB: 107, pid: 91169, win: 'settings' },
+    { type: 'Tab', rssMB: 105, pid: 91170, win: 'model-selector' },
+    { type: 'Tab', rssMB: 103, pid: 91168, win: 'overlay-toggle' },
+    { type: 'Tab', rssMB: 95, pid: 91162, win: 'cropper' },
+    { type: 'Utility', rssMB: 47, pid: 91159 }
+  ]
+}
+[StabilityHeartbeat] {
+  rssMB: 415,
+  heapUsedMB: 33.8,
+  heapTotalMB: 35,
+  externalMB: 53.9,
+  arrayBuffersMB: 0,
+  freeMemMB: 2129.5,
+  totalMemMB: 32768,
+  uptimeSec: 331,
+  isMeetingActive: false,
+  flags: {
+    ragConfidenceGate: true,
+    ragLocalRerank: true,
+    ragSpeculativeRerank: true,
+    okfKnowledgePacks: true,
+    okfHybridRetrieval: true,
+    jitFinalAnswerEnforced: true,
+    hindsightMemory: false
+  },
+  wal: [ { file: 'app.db-wal', mb: 1.5 } ],
+  procMem: [
+    { type: 'Browser', rssMB: 415, pid: 91100 },
+    { type: 'Tab', rssMB: 203, pid: 91163, win: 'launcher' },
+    { type: 'Tab', rssMB: 132, pid: 91165, win: 'overlay' },
+    { type: 'GPU', rssMB: 113, pid: 91158 },
+    { type: 'Tab', rssMB: 107, pid: 91167, win: 'overlay-pill' },
+    { type: 'Tab', rssMB: 107, pid: 91169, win: 'settings' },
+    { type: 'Tab', rssMB: 104, pid: 91170, win: 'model-selector' },
+    { type: 'Tab', rssMB: 103, pid: 91168, win: 'overlay-toggle' },
+    { type: 'Tab', rssMB: 94, pid: 91162, win: 'cropper' },
+    { type: 'Utility', rssMB: 47, pid: 91159 }
+  ]
+}
+[StabilityHeartbeat] {
+  rssMB: 415.1,
+  heapUsedMB: 34,
+  heapTotalMB: 35.3,
+  externalMB: 53.9,
+  arrayBuffersMB: 0,
+  freeMemMB: 997.3,
+  totalMemMB: 32768,
+  uptimeSec: 361,
+  isMeetingActive: false,
+  flags: {
+    ragConfidenceGate: true,
+    ragLocalRerank: true,
+    ragSpeculativeRerank: true,
+    okfKnowledgePacks: true,
+    okfHybridRetrieval: true,
+    jitFinalAnswerEnforced: true,
+    hindsightMemory: false
+  },
+  wal: [ { file: 'app.db-wal', mb: 1.5 } ],
+  procMem: [
+    { type: 'Browser', rssMB: 415, pid: 91100 },
+    { type: 'Tab', rssMB: 203, pid: 91163, win: 'launcher' },
+    { type: 'Tab', rssMB: 134, pid: 91165, win: 'overlay' },
+    { type: 'GPU', rssMB: 112, pid: 91158 },
+    { type: 'Tab', rssMB: 107, pid: 91167, win: 'overlay-pill' },
+    { type: 'Tab', rssMB: 107, pid: 91169, win: 'settings' },
+    { type: 'Tab', rssMB: 104, pid: 91170, win: 'model-selector' },
+    { type: 'Tab', rssMB: 103, pid: 91168, win: 'overlay-toggle' },
+    { type: 'Tab', rssMB: 94, pid: 91162, win: 'cropper' },
+    { type: 'Utility', rssMB: 47, pid: 91159 }
+  ]
+}
+[StabilityHeartbeat] {
+  rssMB: 417,
+  heapUsedMB: 34.1,
+  heapTotalMB: 35.5,
+  externalMB: 53.9,
+  arrayBuffersMB: 0,
+  freeMemMB: 800,
+  totalMemMB: 32768,
+  uptimeSec: 391,
+  isMeetingActive: false,
+  flags: {
+    ragConfidenceGate: true,
+    ragLocalRerank: true,
+    ragSpeculativeRerank: true,
+    okfKnowledgePacks: true,
+    okfHybridRetrieval: true,
+    jitFinalAnswerEnforced: true,
+    hindsightMemory: false
+  },
+  wal: [ { file: 'app.db-wal', mb: 1.5 } ],
+  procMem: [
+    { type: 'Browser', rssMB: 417, pid: 91100 },
+    { type: 'Tab', rssMB: 203, pid: 91163, win: 'launcher' },
+    { type: 'Tab', rssMB: 134, pid: 91165, win: 'overlay' },
+    { type: 'GPU', rssMB: 107, pid: 91158 },
+    { type: 'Tab', rssMB: 107, pid: 91167, win: 'overlay-pill' },
+    { type: 'Tab', rssMB: 107, pid: 91169, win: 'settings' },
+    { type: 'Tab', rssMB: 104, pid: 91170, win: 'model-selector' },
+    { type: 'Tab', rssMB: 103, pid: 91168, win: 'overlay-toggle' },
+    { type: 'Tab', rssMB: 94, pid: 91162, win: 'cropper' },
+    { type: 'Utility', rssMB: 47, pid: 91159 }
+  ]
+}
+[Lifecycle] before-quit reason=user-quit 
+[CropperWindowHelper] before-quit: auto-disposing IPC listeners
+[Main] Quit deferred: stopping 1 local model worker(s) before exit...
+[Main] Local embedding workers stopped for quit in 13ms: Xenova/multilingual-e5-small:idle
+[Lifecycle] before-quit reason=user-quit 
+[CropperWindowHelper] before-quit: auto-disposing IPC listeners
+App is quitting, cleaning up resources...
+[CropperWindowHelper] Disposing...
+[CropperWindowHelper] IPC listeners removed
+[CropperWindowHelper] Window closed
+[CropperWindowHelper] Disposal complete
+[CredentialsManager] Memory scrubbed
+[ModelVersionManager] Background scheduler stopped
+[LLMHelper] Keys scrubbed from memory
+[Main] Credentials scrubbed from memory on quit
+[Main] Screenshot queues cleared on quit
+[Lifecycle] clean exit (preserved quitReason=user-quit) 
+[Lifecycle] will-quit reason=user-quit 

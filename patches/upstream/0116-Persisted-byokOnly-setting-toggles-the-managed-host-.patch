@@ -1,0 +1,231 @@
+From 1b89df0cd1f3ad7cc3b04b5bf7b9212cdb7b066e Mon Sep 17 00:00:00 2001
+From: Audit Bot <audit@natively.local>
+Date: Fri, 4 Dec 2026 04:21:02 -0500
+Subject: [PATCH 116/130] Persisted byokOnly setting toggles the managed-host
+ guard and funnel at runtime
+
+---
+ CHANGELOG.md                                  |  2 +-
+ electron/ipcHandlers.ts                       |  2 +-
+ electron/main.ts                              |  8 ++++---
+ electron/services/FunnelTelemetry.ts          |  2 +-
+ electron/services/SettingsManager.ts          |  2 ++
+ .../FunnelTelemetry2026_10_01.test.mjs        |  5 ++++
+ .../__tests__/IpcSchemaValidation.test.mjs    |  2 ++
+ .../utils/__tests__/ByokOnlyMode.test.mjs     | 23 +++++++++++++++----
+ electron/utils/byokOnlyMode.ts                | 21 ++++++++++++++---
+ electron/utils/ipcSchemas.ts                  |  4 ++--
+ 10 files changed, 56 insertions(+), 15 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 316758b9..867a32cc 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -8,7 +8,7 @@
+ - **Zod IPC validation** — `set-model`, `open-external`, `set-setting`, the id/array channels and every `*-api-key` setter parse their renderer argument with shared schemas (bounded model id; https / macOS-settings URL only; bounded key with no control characters) before the main process uses it.
+ - **First-run BYOK path** — the welcome screen now offers “Use my own API keys”, which opens Settings › AI Providers and finishes onboarding, so a fresh install can be set up without a `.env` file or a plan.
+ - **macOS DMG verified** — built `corespeechd-3.2.1-x64.dmg`, mounted it as **Vexl**, confirmed the app inside is the stealth `corespeechd.app` with bundle id `ai.vexl.assistant`; the Windows workflow builds the `.exe` counterpart.
+-- **BYOK-only mode** — `NATIVELY_BYOK_ONLY=1` answers every fetch to `*.natively.software` / `*.natively.workers.dev` locally with 503 `byok_only` (matching an outage, so fallbacks word it normally) and disables funnel telemetry. A 45 s boot with the flag recorded **zero** outbound requests.
++- **BYOK-only mode** — the persisted `byokOnly` setting (or `NATIVELY_BYOK_ONLY=1`) answers every fetch to `*.natively.software` / `*.natively.workers.dev` locally with 503 `byok_only` (matching an outage, so fallbacks word it normally) and disables funnel telemetry. A 45 s boot with the flag recorded **zero** outbound requests.
+ - **Packaged egress audit** — an Intel `.app` was packaged, identity-verified, booted under Rosetta with the egress ledger, and made 13 requests to only `localhost` (Ollama) and `api.natively.software`.
+ - **CI runs the OS harnesses** — the Windows matrix leg now executes `test:capture:win` (Win32 affinity/toolwindow flags) and both legs run `test:crash` (real BrowserWindow crash → restore), so gate 3/4 evidence is produced on every push instead of only locally.
+ - **Windows capture-affinity check** — `npm run test:capture:win` reads `GetWindowDisplayAffinity` back from the OS (protected 0x11/0x01, control/off 0) and verifies `WS_EX_TOOLWINDOW` and `WS_EX_NOACTIVATE` on non-activating windows; the Windows release workflow runs it on a real host.
+diff --git a/electron/ipcHandlers.ts b/electron/ipcHandlers.ts
+index 6cba3860..c2513941 100644
+--- a/electron/ipcHandlers.ts
++++ b/electron/ipcHandlers.ts
+@@ -462,7 +462,7 @@ export function initializeIpcHandlers(appState: AppState): void {
+ 
+   // Brief me, the daily brief and You owe, the catch-up after back-to-back
+   // meetings, the "Last time" recap and reminder drafts (services/assist).
+-  const RENDERER_SETTING_KEYS = new Set(['isUndetectable', 'stealthProxy', 'disguiseMode', 'examMode', 'examDeliveryMode']);
++  const RENDERER_SETTING_KEYS = new Set(['isUndetectable', 'stealthProxy', 'disguiseMode', 'examMode', 'examDeliveryMode', 'byokOnly']);
+   safeHandle('get-setting', async (_event, key: string) => {
+     if (!RENDERER_SETTING_KEYS.has(key)) return undefined;
+     return (SettingsManager.getInstance() as any).get(key);
+diff --git a/electron/main.ts b/electron/main.ts
+index e32d9669..f72c7cf6 100644
+--- a/electron/main.ts
++++ b/electron/main.ts
+@@ -16,9 +16,11 @@ import './llm/promptDebug';
+ import './utils/pinUserData';
+ // Opt-in runtime egress ledger (NATIVELY_EGRESS_AUDIT=1); must wrap fetch before any SDK client.
+ import './utils/outboundAudit';
+-// BYOK-only mode: answer managed-backend fetches locally (NATIVELY_BYOK_ONLY=1).
+-import { BYOK_ONLY, installByokOnlyFetchGuard } from './utils/byokOnlyMode';
+-if (BYOK_ONLY()) installByokOnlyFetchGuard();
++// BYOK-only mode: answer managed-backend fetches locally when enabled (env or
++// the persisted setting). The guard is always installed and re-reads the mode,
++// so the Settings toggle works without a restart.
++import { installByokOnlyFetchGuard } from './utils/byokOnlyMode';
++installByokOnlyFetchGuard();
+ 
+ import { buildEmbeddingConfig } from './rag/embeddingConfigIdentity';
+ import { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, systemPreferences, screen, desktopCapturer, clipboard, globalShortcut } from "electron"
+diff --git a/electron/services/FunnelTelemetry.ts b/electron/services/FunnelTelemetry.ts
+index c73239c5..f81032e4 100644
+--- a/electron/services/FunnelTelemetry.ts
++++ b/electron/services/FunnelTelemetry.ts
+@@ -138,7 +138,7 @@ export class FunnelTelemetry {
+     public isEnabled(): boolean {
+         try {
+             if (!usageFlagEnabled(process.env.NATIVELY_FUNNEL_ENABLED)) return false;
+-            if (process.env.NATIVELY_BYOK_ONLY === '1') return false; // BYOK-only: no managed traffic
++            if ((require('../utils/byokOnlyMode') as typeof import('../utils/byokOnlyMode')).byokOnlyEnabled()) return false; // BYOK-only: no managed traffic
+             // OPT-IN. Remote funnel telemetry is the only traffic that is not
+             // a request the user configured (a provider call, an update check),
+             // so an install must not send it unless the user turned telemetry
+diff --git a/electron/services/SettingsManager.ts b/electron/services/SettingsManager.ts
+index 920f3046..ead9472b 100644
+--- a/electron/services/SettingsManager.ts
++++ b/electron/services/SettingsManager.ts
+@@ -226,6 +226,8 @@ export interface AppSettings {
+      *  reads, like Granola's bio. At most 600 characters; empty = not used. Pro or
+      *  trial only (services/proAccess.ts); a free user's text is kept, not read. */
+     userBio?: string;
++    /** BYOK-only: managed-backend fetches answered locally; funnel off. */
++    byokOnly?: boolean;
+     /** Estimated tokens one meeting may spend on AI; 0/undefined = unlimited. */
+     sessionTokenCap?: number;
+     // Phase 6 — TelemetryService toggle. Defaults to true (local-only JSONL).
+diff --git a/electron/services/__tests__/FunnelTelemetry2026_10_01.test.mjs b/electron/services/__tests__/FunnelTelemetry2026_10_01.test.mjs
+index 72a225da..a818578c 100644
+--- a/electron/services/__tests__/FunnelTelemetry2026_10_01.test.mjs
++++ b/electron/services/__tests__/FunnelTelemetry2026_10_01.test.mjs
+@@ -145,6 +145,11 @@ describe('FunnelTelemetry', { skip: HAVE_BUILD ? false : 'run `npm run build:ele
+     assert.equal(h.posts.length, 0);
+   });
+ 
++  test('BYOK-only turns the remote funnel off', () => {
++    const h = load({ packaged: true, settings: { telemetryEnabled: true, byokOnly: true } });
++    assert.equal(h.ft.isEnabled(), false);
++  });
++
+   test('telemetry explicitly on in settings is on', () => {
+     assert.equal(load({ packaged: true, settings: { telemetryEnabled: true } }).ft.isEnabled(), true);
+   });
+diff --git a/electron/services/__tests__/IpcSchemaValidation.test.mjs b/electron/services/__tests__/IpcSchemaValidation.test.mjs
+index fee4580b..9de604fb 100644
+--- a/electron/services/__tests__/IpcSchemaValidation.test.mjs
++++ b/electron/services/__tests__/IpcSchemaValidation.test.mjs
+@@ -46,6 +46,8 @@ describe('renderer settings', () => {
+     assert.deepEqual(parseRendererSetting('examMode', false), { key: 'examMode', value: false });
+     assert.deepEqual(parseRendererSetting('disguiseMode', 'terminal'), { key: 'disguiseMode', value: 'terminal' });
+     assert.deepEqual(parseRendererSetting('stealthProxy', 'auto'), { key: 'stealthProxy', value: 'auto' });
++    assert.deepEqual(parseRendererSetting('byokOnly', true), { key: 'byokOnly', value: true });
++    assert.equal(parseRendererSetting('byokOnly', 'yes'), null);
+     assert.equal(parseRendererSetting('isUndetectable', 'yes'), null);
+     assert.equal(parseRendererSetting('disguiseMode', 'bogus'), null);
+     assert.equal(parseRendererSetting('notAKey', true), null);
+diff --git a/electron/utils/__tests__/ByokOnlyMode.test.mjs b/electron/utils/__tests__/ByokOnlyMode.test.mjs
+index fa90f6f4..6ecac62f 100644
+--- a/electron/utils/__tests__/ByokOnlyMode.test.mjs
++++ b/electron/utils/__tests__/ByokOnlyMode.test.mjs
+@@ -26,7 +26,7 @@ describe('fetch guard', () => {
+     const calls = [];
+     const fake = async (input) => { calls.push(String(input)); return new Response('ok'); };
+     try {
+-      installByokOnlyFetchGuard(fake);
++      installByokOnlyFetchGuard(fake, () => true);
+       const res = await globalThis.fetch('https://api.natively.software/v1/pro/verify');
+       assert.equal(res.status, 503);
+       assert.deepEqual(await res.json(), { ok: false, error: 'byok_only' });
+@@ -37,12 +37,27 @@ describe('fetch guard', () => {
+     }
+   });
+ 
++  test('the mode is re-read per request: disabled passes managed hosts through', async () => {
++    const original = globalThis.fetch;
++    const calls = [];
++    const fake = async (input) => { calls.push(String(input)); return new Response('passed'); };
++    try {
++      installByokOnlyFetchGuard(fake, () => false);
++      const res = await globalThis.fetch('https://api.natively.software/v1/pro/verify');
++      assert.equal(await res.text(), 'passed');
++      assert.deepEqual(calls, ['https://api.natively.software/v1/pro/verify']);
++    } finally {
++      globalThis.fetch = original;
++      delete globalThis.__nativelyByokGuardInstalled;
++    }
++  });
++
+   test('provider traffic passes through untouched', async () => {
+     const original = globalThis.fetch;
+     const calls = [];
+     const fake = async (input) => { calls.push(String(input)); return new Response('provider'); };
+     try {
+-      installByokOnlyFetchGuard(fake);
++      installByokOnlyFetchGuard(fake, () => true);
+       const res = await globalThis.fetch('https://api.openai.com/v1/models');
+       assert.equal(await res.text(), 'provider');
+       assert.deepEqual(calls, ['https://api.openai.com/v1/models']);
+@@ -56,6 +71,6 @@ describe('fetch guard', () => {
+ test('main installs the guard only when the flag is set, and telemetry honours it', () => {
+   const main = fs.readFileSync(path.join(ROOT, 'electron/main.ts'), 'utf8');
+   const funnel = fs.readFileSync(path.join(ROOT, 'electron/services/FunnelTelemetry.ts'), 'utf8');
+-  assert.match(main, /BYOK_ONLY\(\)\) installByokOnlyFetchGuard\(\)/);
+-  assert.match(funnel, /NATIVELY_BYOK_ONLY === '1'\) return false/);
++  assert.match(main, /installByokOnlyFetchGuard\(\)/);
++  assert.match(funnel, /byokOnlyEnabled\(\)\) return false/);
+ });
+diff --git a/electron/utils/byokOnlyMode.ts b/electron/utils/byokOnlyMode.ts
+index eb738806..b9302ddf 100644
+--- a/electron/utils/byokOnlyMode.ts
++++ b/electron/utils/byokOnlyMode.ts
+@@ -19,8 +19,23 @@ export function isManagedHost(host: string): boolean {
+   return MANAGED_HOSTS.some((suffix) => h === suffix || h.endsWith(`.${suffix}`));
+ }
+ 
+-/** Wrap fetch so managed hosts never leave the machine. Idempotent. */
+-export function installByokOnlyFetchGuard(target: typeof fetch = globalThis.fetch): typeof fetch {
++/** Env override or the persisted `byokOnly` setting; safe before SettingsManager exists. */
++export function byokOnlyEnabled(): boolean {
++  if (process.env.NATIVELY_BYOK_ONLY === '1') return true;
++  try {
++    const { SettingsManager } = require('../services/SettingsManager') as typeof import('../services/SettingsManager');
++    return SettingsManager.getInstance().get('byokOnly') === true;
++  } catch {
++    return false;
++  }
++}
++
++/** Wrap fetch so managed hosts never leave the machine. Idempotent; the mode is
++ *  re-read per request, so turning the setting off takes effect immediately. */
++export function installByokOnlyFetchGuard(
++  target: typeof fetch = globalThis.fetch,
++  enabled: () => boolean = byokOnlyEnabled,
++): typeof fetch {
+   if ((globalThis as any).__nativelyByokGuardInstalled) return target;
+   (globalThis as any).__nativelyByokGuardInstalled = true;
+   const wrapped = (async (input: any, init?: any) => {
+@@ -29,7 +44,7 @@ export function installByokOnlyFetchGuard(target: typeof fetch = globalThis.fetc
+       const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input?.url ?? '';
+       host = new URL(raw).hostname;
+     } catch { /* non-URL input: leave it to the original */ }
+-    if (host && isManagedHost(host)) {
++    if (host && enabled() && isManagedHost(host)) {
+       return new Response(JSON.stringify({ ok: false, error: 'byok_only' }), {
+         status: 503,
+         headers: { 'content-type': 'application/json' },
+diff --git a/electron/utils/ipcSchemas.ts b/electron/utils/ipcSchemas.ts
+index a84c3b41..e270f644 100644
+--- a/electron/utils/ipcSchemas.ts
++++ b/electron/utils/ipcSchemas.ts
+@@ -35,7 +35,7 @@ export function parseIpc<T>(schema: z.ZodType<T>, value: unknown): T | null {
+ 
+ /** Settings the renderer is allowed to write (mirrors ipcHandlers' allowlist). */
+ export const RendererSettingKeySchema = z.enum([
+-  'isUndetectable', 'stealthProxy', 'disguiseMode', 'examMode', 'examDeliveryMode',
++  'isUndetectable', 'stealthProxy', 'disguiseMode', 'examMode', 'examDeliveryMode', 'byokOnly',
+ ]);
+ 
+ export const DisguiseModeSchema = z.enum(['none', 'terminal', 'settings', 'activity']);
+@@ -47,7 +47,7 @@ export function parseRendererSetting(
+ ): { key: z.infer<typeof RendererSettingKeySchema>; value: boolean | string } | null {
+   const key = parseIpc(RendererSettingKeySchema, keyRaw);
+   if (key === null) return null;
+-  if (key === 'isUndetectable' || key === 'examMode') {
++  if (key === 'isUndetectable' || key === 'examMode' || key === 'byokOnly') {
+     const value = parseIpc(z.boolean(), valueRaw);
+     return value === null ? null : { key, value };
+   }
