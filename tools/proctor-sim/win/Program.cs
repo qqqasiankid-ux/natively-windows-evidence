@@ -21,6 +21,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Management;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using SharpDX.Direct3D11;
@@ -535,7 +536,9 @@ internal static class Signature
                 dwProvFlags = 0x00000010,
             };
             var action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
-            var hr = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
+            int hr;
+            try { hr = WinVerifyTrust(IntPtr.Zero, ref action, ref data); }
+            finally { Marshal.FreeHGlobal(filePtr); }
             var status = hr switch
             {
                 0 => "valid",
@@ -544,7 +547,15 @@ internal static class Signature
                 unchecked((int)0x800B0109) => "untrusted-root",
                 _ => $"error-0x{hr:X8}",
             };
-            return new SignatureModel { Status = status, HResult = hr };
+            var model = new SignatureModel { Status = status, HResult = hr };
+            try
+            {
+                using var cert = new X509Certificate2(X509Certificate.CreateFromSignedFile(path));
+                model.Subject = cert.Subject;
+                model.Issuer = cert.Issuer;
+            }
+            catch { /* unsigned or non-PE */ }
+            return model;
         }
         catch (Exception e)
         {

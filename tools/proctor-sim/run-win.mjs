@@ -300,6 +300,31 @@ async function main() {
     }
     await ensureShown();
 
+    // Positive controls, measured before the per-stack loop prunes images.
+    // PrintWindow gets its own capture of the probe HWND; the screen stacks
+    // measure the probe rectangle in the same image as the overlay.
+    const probeVisible = {};
+    if (probeWin) {
+      for (const stack of STACKS) {
+        const s = shots[stack.id];
+        if (!s?.file) continue;
+        try {
+          if (stack.screen) {
+            probeVisible[stack.id] = (await magentaFraction(s.file, probeWin.Rect)).fraction;
+          } else {
+            const controlFile = path.join(IMAGES, `run${stamp}-${stack.id}-control.png`);
+            await capture(stack, controlFile, probeWin);
+            const img = await loadRgb(controlFile);
+            probeVisible[stack.id] = (await magentaFraction(controlFile, { X: 0, Y: 0, Width: img.width, Height: img.height })).fraction;
+            if (!keepRun(i)) fs.unlinkSync(controlFile);
+          }
+        } catch (e) {
+          probeVisible[stack.id] = null;
+          s.entry.controlError = String(e.message ?? e).split('\n')[0];
+        }
+      }
+    }
+
     for (const stack of STACKS) {
       const s = shots[stack.id];
       if (!s.file) continue;
@@ -319,14 +344,11 @@ async function main() {
       if (!keepRun(i)) { try { fs.unlinkSync(s.file); if (s.hidden) fs.unlinkSync(s.hidden); } catch { /* gone */ } }
     }
 
-    const probeFraction = probeWin && shots.bitblt?.file
-      ? (await magentaFraction(shots.bitblt.file, probeWin.Rect).catch(() => ({ fraction: null }))).fraction
-      : null;
     runs.push({
       run: i + 1,
       overlay: { hwnd: overlay.Hwnd, rect: overlay.Rect, affinity: overlay.AffinityName, exStyle: overlay.ExStyle, title: overlay.Title, class: overlay.Class },
       stacks: Object.fromEntries(Object.entries(shots).map(([id, s]) => [id, s.entry])),
-      probeVisible: { bitblt: probeFraction },
+      probeVisible,
       windows: keepRun(i) ? evidence.windowScan.windows : undefined,
     });
     const line = Object.entries(runs[i].stacks).filter(([, v]) => typeof v.fraction === 'number').map(([k, v]) => `${k}=${(v.fraction * 100).toFixed(1)}%`).join(' ');
@@ -342,6 +364,18 @@ async function main() {
     hiddenStack[stack.id] = { ...stats(hidden), values: hidden };
   }
   const over = Object.entries(perStack).filter(([, s]) => s && s.mean > 0.02).map(([k]) => k);
+  const incompleteStacks = STACKS
+    .filter((stack) => (perStack[stack.id]?.n ?? 0) < RUNS)
+    .map((stack) => stack.id);
+  const controlFailures = runs
+    .filter((r) => STACKS.some((stack) =>
+      typeof r.stacks[stack.id]?.fraction === 'number' && !(r.probeVisible?.[stack.id] >= 0.05)
+    ))
+    .map((r) => r.run);
+  const renderProof = runs.some((r) =>
+    Object.values(r.stacks).some((s) => typeof s.fraction === 'number' && s.fraction >= 0.5)
+  );
+  const windowSeen = runs.some((r) => r.overlay?.hwnd && r.overlay?.affinity);
   const summary = {
     schema: 'proctor-sim/2',
     startedAt,
@@ -349,8 +383,22 @@ async function main() {
     host: { platform: process.platform, os: os.version(), arch: process.arch, electron: require('electron/package.json').version },
     target: { mode: 'real-app', appPid, runs: RUNS, settledMs: SETTLE_MS, display },
     claims: {
-      visibleToEye: { status: evidence.windowScan.windowCount > 0 ? 'PASS (instrumented)' : 'FAIL', evidence: 'ProctorSim dump found the overlay HWND; eye proof needs a photo/screenshot of the panel.' },
-      hiddenFromCapture: { status: over.length === 0 ? 'PASS' : 'FAIL', threshold: 0.02, stacksOverThreshold: over, evidence: 'solid magenta overlay; fraction per Windows capture API' },
+      visibleToEye: {
+        status: windowSeen && renderProof
+          ? 'PASS (instrumented)'
+          : windowSeen ? 'PASS (window state; pixel proof UNVERIFIED)' : 'FAIL',
+        evidence: 'ProctorSim found the overlay HWND, affinity and ex-style; the magenta mark must also appear in at least one capture stack. Physical-panel photo remains separate.',
+      },
+      hiddenFromCapture: {
+        status: over.length
+          ? 'FAIL'
+          : incompleteStacks.length || controlFailures.length ? 'UNVERIFIED' : 'PASS',
+        threshold: 0.02,
+        stacksOverThreshold: over,
+        incompleteStacks,
+        controlFailureRuns: controlFailures,
+        evidence: 'solid magenta overlay; fraction per Windows capture API. Every stack needs all runs plus a same-capture positive control ≥5%.',
+      },
       hiddenFromScan: { status: evidence.windowScan.identifiableAsVexl || evidence.processScan.identifiableAsVexl ? 'FAIL' : 'PASS (alias only)', evidence: 'ProctorSim HWND tree + WMI process tree + Authenticode' },
       unverified: ['OBS direct (DXGI/WGC proxy measured)', 'Pearson OnVue system test', 'second-engineer replay'],
     },
@@ -363,6 +411,7 @@ async function main() {
   fs.writeFileSync(path.join(OUT, 'summary.json'), JSON.stringify(summary, null, 2));
   writeMarkdown(summary);
   log(`summary: hiddenFromCapture=${summary.claims.hiddenFromCapture.status} scan=${summary.claims.hiddenFromScan.status}`);
+  await uploadArtifacts();
   await stopProbe();
   await stopApp();
 }
@@ -383,7 +432,7 @@ ${rows}
 ## Claims
 
 - Visible to eye: **${s.claims.visibleToEye.status}**
-- Hidden from capture: **${s.claims.hiddenFromCapture.status}** — over 2%: ${s.claims.hiddenFromCapture.stacksOverThreshold.join(', ') || 'none'}
+- Hidden from capture: **${s.claims.hiddenFromCapture.status}** — over 2%: ${s.claims.hiddenFromCapture.stacksOverThreshold.join(', ') || 'none'}; incomplete: ${s.claims.hiddenFromCapture.incompleteStacks.join(', ') || 'none'}; control-failure runs: ${s.claims.hiddenFromCapture.controlFailureRuns.join(', ') || 'none'}
 - Hidden from scan: **${s.claims.hiddenFromScan.status}**
 
 Unverified: ${s.claims.unverified.join(', ')}.
@@ -392,9 +441,28 @@ Scan: ${s.scan.windowScan.titles.length} title(s), ${s.scan.processScan.tree.len
 `);
 }
 
+async function uploadArtifacts() {
+  if (!process.env.ACTIONS_RUNTIME_TOKEN || !process.env.ACTIONS_RESULTS_URL) return;
+  try {
+    const { DefaultArtifactClient } = await import('@actions/artifact');
+    const files = [];
+    for (const entry of fs.readdirSync(OUT, { recursive: true })) {
+      const full = path.join(OUT, String(entry));
+      try { if (fs.statSync(full).isFile()) files.push(full); } catch { /* gone */ }
+    }
+    if (!files.length) return;
+    const name = `proctor-sim-win-${process.env.GITHUB_RUN_ID || 'local'}-${process.env.GITHUB_RUN_ATTEMPT || '1'}`;
+    const result = await new DefaultArtifactClient().uploadArtifact(name, files, OUT, { retentionDays: 7 });
+    log(`artifact ${name} id=${result.id} size=${result.size}`);
+  } catch (e) {
+    log(`artifact upload skipped: ${e?.message ?? e}`);
+  }
+}
+
 main().catch(async (e) => {
   console.error('[proctor-sim:win] FAILED:', e?.stack ?? e);
   try { await stopProbe(); } catch { /* ignore */ }
   try { await stopApp(); } catch { /* ignore */ }
+  try { await uploadArtifacts(); } catch { /* ignore */ }
   process.exit(1);
 });

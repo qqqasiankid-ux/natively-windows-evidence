@@ -15,7 +15,7 @@ import type { CredentialsManager } from './CredentialsManager';
 import { describeOAuthError, renderOAuthCallbackPage } from './oauth/callbackPage';
 
 export const ANTIGRAVITY_CLIENT_ID =
-  '1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com';= ""; // harness: public OAuth literal removed for push protection
+  ""; // harness: public OAuth literal removed for push protection
 // This is the installed client's public OAuth credential from the reference
 // app.  It is not a user's bearer token and is required by Google's exchange.
 export const ANTIGRAVITY_CLIENT_SECRET = ""; // harness: public OAuth literal removed for push protection

@@ -408,6 +408,28 @@ async function main() {
     }
     await ensureShown();
 
+    // Positive control: locate the probe's real CGWindow by the probe process,
+    // then measure its magenta band in every shown capture before any images
+    // are pruned below. Computing this after pruning made runs 2–29 report
+    // null controls even though the captures themselves were valid.
+    const probeScan = await observer();
+    const probeWindow = probeScan.cgWindows.find((w) =>
+      w.ownerPid === probe?.child?.pid && w.onscreen && w.bounds.width >= 300 && w.bounds.height >= 150
+    );
+    const probePoints = probeWindow
+      ? {
+          x: probeWindow.bounds.x - display.bounds.x,
+          y: probeWindow.bounds.y - display.bounds.y,
+          width: probeWindow.bounds.width,
+          height: probeWindow.bounds.height,
+        }
+      : { x: display.bounds.width - 340, y: display.bounds.height - 220, width: 320, height: 200 };
+    const probeVisible = {};
+    for (const stack of STACKS) {
+      const s = shots[stack.id];
+      if (s?.shown) probeVisible[stack.id] = await magentaFraction(s.shown, probePoints, display);
+    }
+
     for (const stack of STACKS) {
       const s = shots[stack.id];
       if (!s.shown) continue;
@@ -452,14 +474,6 @@ async function main() {
       shots['windowcapture-l'] = { entry: { kind: 'windowserver-window', imageCreated: false, error: String(e.message ?? e).split('\n').pop() } };
     }
 
-    // A visible magenta probe window is the "capture is not blind" control.
-    const probePoints = { x: display.bounds.width - 340, y: display.bounds.height - 220, width: 320, height: 200 };
-    const probeVisible = {};
-    for (const id of ['screencapture', 'sck', 'sckStream', 'ffmpeg', 'desktopCapturer', 'getDisplayMedia']) {
-      const s = shots[id];
-      if (s?.shown) probeVisible[id] = await magentaFraction(s.shown, probePoints, display);
-    }
-
     const stacks = Object.fromEntries(Object.entries(shots).map(([id, s]) => [id, s.entry]));
     runs.push({
       run: i + 1,
@@ -487,6 +501,18 @@ async function main() {
     hiddenStack[stack.id] = { ...stats(values), values };
   }
   const overThreshold = Object.entries(perStack).filter(([, s]) => s && s.mean > 0.02).map(([k]) => k);
+  const incompleteStacks = STACKS
+    .filter((stack) => (perStack[stack.id]?.n ?? 0) < RUNS)
+    .map((stack) => stack.id);
+  const controlFailures = runs
+    .filter((r) => STACKS.some((stack) =>
+      typeof r.stacks[stack.id]?.fraction === 'number' && !(r.probeVisible?.[stack.id] >= 0.05)
+    ))
+    .map((r) => r.run);
+  const renderProof = runs.some((r) =>
+    Object.values(r.stacks).some((s) => typeof s.fraction === 'number' && s.fraction >= 0.5)
+  );
+  const windowSeen = runs.some((r) => r.overlay?.alpha >= 0.99 && r.overlay?.layer >= 3);
   const summary = {
     schema: 'proctor-sim/1',
     startedAt,
@@ -495,14 +521,20 @@ async function main() {
     target: { mode: 'real-app', appPid, display, settledMs: SETTLE_MS, runs: RUNS },
     claims: {
       visibleToEye: {
-        status: scan.windowScan.windowCount > 0 ? 'PASS (instrumented)' : 'FAIL',
-        evidence: 'CGWindowList reports the overlay onscreen with alpha 1 at layer >= 3 while it is shown; a camera photograph was not taken, so this is instrumented, not photographed.',
+        status: windowSeen && renderProof
+          ? 'PASS (instrumented)'
+          : windowSeen ? 'PASS (window state; pixel proof UNVERIFIED)' : 'FAIL',
+        evidence: 'CGWindowList reports the overlay onscreen with alpha 1 at layer >= 3 while it is shown; the magenta mark must also appear in at least one capture stack. A camera photograph was not taken.',
       },
       hiddenFromCapture: {
-        status: overThreshold.length === 0 ? 'PASS' : 'FAIL',
+        status: overThreshold.length
+          ? 'FAIL'
+          : incompleteStacks.length || controlFailures.length ? 'UNVERIFIED' : 'PASS',
         threshold: 0.02,
         stacksOverThreshold: overThreshold,
-        evidence: 'the real overlay was painted solid magenta through the dev actuator; fraction of the overlay rectangle that is magenta in each capture',
+        incompleteStacks,
+        controlFailureRuns: controlFailures,
+        evidence: 'the real overlay was painted solid magenta through the dev actuator; fraction of the overlay rectangle that is magenta in each capture. Every stack needs all runs plus a same-capture positive control ≥5%.',
       },
       hiddenFromScan: {
         status: scan.windowScan.identifiableAsVexl || scan.processScan.identifiableAsVexl ? 'FAIL' : 'PASS (alias only)',
@@ -551,7 +583,7 @@ Probe control (fraction of the magenta probe window visible per stack, run 1): $
 ## Claims
 
 - Visible to eye: **${s.claims.visibleToEye.status}** — ${s.claims.visibleToEye.evidence}
-- Hidden from capture: **${s.claims.hiddenFromCapture.status}** — stacks over 2%: ${s.claims.hiddenFromCapture.stacksOverThreshold.join(', ') || 'none'}
+- Hidden from capture: **${s.claims.hiddenFromCapture.status}** — stacks over 2%: ${s.claims.hiddenFromCapture.stacksOverThreshold.join(', ') || 'none'}; incomplete: ${s.claims.hiddenFromCapture.incompleteStacks.join(', ') || 'none'}; control-failure runs: ${s.claims.hiddenFromCapture.controlFailureRuns.join(', ') || 'none'}
 - Hidden from window/process scan: **${s.claims.hiddenFromScan.status}** — ${s.claims.hiddenFromScan.evidence}
 
 ## Scan detail
