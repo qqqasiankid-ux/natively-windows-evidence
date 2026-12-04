@@ -12076,6 +12076,12 @@ if (process.env.THINKING_MATRIX === '1') {
       startProctorSimControl(process.env.NATIVELY_PROCTOR_SIM_CTL, {
         hideLauncher: () => appState.hideMainWindow(),
         showOverlay: () => appState.getWindowHelper().showOverlay(),
+        expandOverlay: () => {
+          const helper = appState.getWindowHelper();
+          helper.showOverlay();
+          const overlay = helper.getOverlayWindow();
+          if (overlay && !overlay.isDestroyed()) overlay.webContents.send('ensure-expanded');
+        },
         hideOverlay: () => appState.getWindowHelper().hideOverlay(),
         markOverlay: (on: boolean) => {
           const overlay = appState.getWindowHelper().getOverlayWindow();

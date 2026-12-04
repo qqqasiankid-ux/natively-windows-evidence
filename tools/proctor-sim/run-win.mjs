@@ -111,14 +111,24 @@ function findAppWindows(d) {
   return d.Windows.filter((w) => w.Pid === appPid && w.IsOnscreen);
 }
 function findOverlay(d) {
-  return findAppWindows(d)
-    .filter((w) => w.IsToolWindow && w.Rect.Width * w.Rect.Height > 20_000)
-    .sort((a, b) => b.Rect.Width * b.Rect.Height - a.Rect.Width * a.Rect.Height)[0] ?? null;
+  const candidates = findAppWindows(d)
+    .filter((w) => w.Rect.Width * w.Rect.Height > 20_000);
+  const byArea = (a, b) => b.Rect.Width * b.Rect.Height - a.Rect.Width * a.Rect.Height;
+  // The shipping Windows overlay is a normal top-level HWND and does not
+  // necessarily carry WS_EX_TOOLWINDOW. Identify it by the alias set by the
+  // title guard; fall back to the tool-window style only when no alias is up.
+  return candidates
+    .filter((w) => /corespeechd|audiodg|task manager|command prompt|^settings$/i.test(w.Title))
+    .sort(byArea)[0]
+    ?? candidates.filter((w) => w.IsToolWindow).sort(byArea)[0]
+    ?? candidates.sort(byArea)[0]
+    ?? null;
 }
 
 async function ensureShown() {
   const before = await dump();
   if (!findOverlay(before)) await control('show-overlay');
+  await control('expand-overlay');
   let last = '';
   let stableSince = 0;
   let lastDump = before;
@@ -289,12 +299,16 @@ async function main() {
   await startProbe();
   const firstDump = await dump();
   const probePid = probe.child.pid;
+  const probePids = new Set([probePid]);
+  for (const p of firstDump.Processes) {
+    if (/electron-probe\.mjs/i.test(p.CommandLine)) probePids.add(p.Pid);
+  }
   const probeWin = firstDump.Windows
-    .filter((w) => w.Pid === probePid && w.IsOnscreen)
+    .filter((w) => probePids.has(w.Pid) && w.IsOnscreen)
     .sort((a, b) => b.Rect.Width * b.Rect.Height - a.Rect.Width * a.Rect.Height)[0] ?? null;
   const evidence = scan(firstDump, probeWin);
   const display = firstDump.Displays.find((x) => x.Primary) ?? firstDump.Displays[0];
-  const probeWindows = firstDump.Windows.filter((w) => w.Pid === probePid);
+  const probeWindows = firstDump.Windows.filter((w) => probePids.has(w.Pid));
   const appWindows = firstDump.Windows.filter((w) => w.Pid === appPid);
   log(`display ${display.Rect.Width}x${display.Rect.Height}, probe=${probeWin ? 'visible' : 'not found'}`);
   log(`first dump: windows=${firstDump.Windows.length} appPid=${appPid} appWindows=${appWindows.length} probePid=${probePid} probeWindows=${probeWindows.length}`);

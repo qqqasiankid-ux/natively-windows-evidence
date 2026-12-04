@@ -15,6 +15,7 @@ import path from 'node:path';
 export interface ProctorSimHandlers {
   hideLauncher(): void;
   showOverlay(): void;
+  expandOverlay(): void;
   hideOverlay(): void;
   markOverlay(on: boolean): void;
   quit(): void;
@@ -44,6 +45,7 @@ export function startProctorSimControl(
     try {
       if (action === 'hide-launcher') handlers.hideLauncher();
       else if (action === 'show-overlay') handlers.showOverlay();
+      else if (action === 'expand-overlay') handlers.expandOverlay();
       else if (action === 'hide-overlay') handlers.hideOverlay();
       else if (action === 'mark-overlay') handlers.markOverlay(true);
       else if (action === 'unmark-overlay') handlers.markOverlay(false);
