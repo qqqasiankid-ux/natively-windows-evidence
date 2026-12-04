@@ -500,8 +500,31 @@ internal static class Native
     [DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
     [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint x, out uint y);
 
-    [DllImport("dwmapi.dll")] public static extern int DwmGetInt(IntPtr hwnd, int attr, out int value);
-    [DllImport("dwmapi.dll")] public static extern int DwmGetRect(IntPtr hwnd, int attr, out RECT value);
+    [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")]
+    private static extern int DwmGetWindowAttributeNative(IntPtr hwnd, int attr, IntPtr value, int bytes);
+    public static int DwmGetInt(IntPtr hwnd, int attr, out int value)
+    {
+        var buffer = Marshal.AllocHGlobal(sizeof(int));
+        try
+        {
+            var hr = DwmGetWindowAttributeNative(hwnd, attr, buffer, sizeof(int));
+            value = Marshal.ReadInt32(buffer);
+            return hr;
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+    public static int DwmGetRect(IntPtr hwnd, int attr, out RECT value)
+    {
+        var size = Marshal.SizeOf<RECT>();
+        var buffer = Marshal.AllocHGlobal(size);
+        try
+        {
+            var hr = DwmGetWindowAttributeNative(hwnd, attr, buffer, size);
+            value = Marshal.PtrToStructure<RECT>(buffer);
+            return hr;
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
 
     [DllImport("kernel32.dll", EntryPoint = "RtlMoveMemory")] public static extern void CopyMemory(IntPtr dest, IntPtr src, int count);
 
