@@ -193,6 +193,14 @@ async function captureFfmpeg(out) {
     p.on('exit', (code) => { clearTimeout(t); code === 0 ? resolve() : reject(new Error(`ffmpeg ${code}: ${err.slice(0, 300)}`)); });
   });
 }
+async function captureWithRetry(fn, attempts = 3) {
+  let last;
+  for (let i = 0; i < attempts; i++) {
+    try { return await fn(); } catch (e) { last = e; await sleep(750); }
+  }
+  throw last;
+}
+
 async function captureProbe(kind, out) {
   if (!probe) throw new Error('probe not started');
   const answer = new Promise((resolve, reject) => {
@@ -389,7 +397,7 @@ async function main() {
       const hidden = path.join(IMAGES, `run${stamp}-${stack.id}-hidden.png`);
       shots[stack.id] = { shown, hidden, entry: { kind: stack.kind } };
       try {
-        await stack.capture(shown);
+        await captureWithRetry(() => stack.capture(shown));
       } catch (e) {
         shots[stack.id].entry.error = String(e.message ?? e);
         delete shots[stack.id].shown;
@@ -400,7 +408,7 @@ async function main() {
       const s = shots[stack.id];
       if (!s.shown || stack.window) continue;
       try {
-        await stack.capture(s.hidden);
+        await captureWithRetry(() => stack.capture(s.hidden));
       } catch (e) {
         s.entry.error = String(e.message ?? e);
         delete s.hidden;

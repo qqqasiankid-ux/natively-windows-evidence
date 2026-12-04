@@ -91,9 +91,19 @@ async function control(action, timeoutMs = 20_000) {
   }, `control ${action}`, timeoutMs, 100);
 }
 
+let dumpSeq = 0;
 async function dump() {
   const file = path.join(tmp, `dump-${Date.now()}.json`);
   await runFile(EXE, ['dump', file], { timeout: 30_000 });
+  dumpSeq += 1;
+  // Raw scan evidence, bounded to the first two (pre-overlay) dumps; all
+  // per-run facts are summarized in summary.json.
+  const keep = dumpSeq <= 2;
+  if (keep) {
+    const dir = path.join(OUT, 'dumps');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.copyFileSync(file, path.join(dir, `dump-${String(dumpSeq).padStart(2, '0')}.json`));
+  }
   return JSON.parse(fs.readFileSync(file, 'utf8'));
 }
 
@@ -111,14 +121,22 @@ async function ensureShown() {
   if (!findOverlay(before)) await control('show-overlay');
   let last = '';
   let stableSince = 0;
-  const result = await waitFor(async () => {
-    const d = await dump();
-    const overlay = findOverlay(d);
-    if (!overlay) return null;
-    const key = `${overlay.Hwnd}:${overlay.Rect.X},${overlay.Rect.Y},${overlay.Rect.Width},${overlay.Rect.Height}`;
-    if (key !== last) { last = key; stableSince = Date.now(); return null; }
-    return Date.now() - stableSince >= 400 ? { overlay, dump: d } : null;
-  }, 'overlay stable', 12_000, 250);
+  let lastDump = before;
+  let result;
+  try {
+    result = await waitFor(async () => {
+      const d = await dump();
+      lastDump = d;
+      const overlay = findOverlay(d);
+      if (!overlay) return null;
+      const key = `${overlay.Hwnd}:${overlay.Rect.X},${overlay.Rect.Y},${overlay.Rect.Width},${overlay.Rect.Height}`;
+      if (key !== last) { last = key; stableSince = Date.now(); return null; }
+      return Date.now() - stableSince >= 400 ? { overlay, dump: d } : null;
+    }, 'overlay stable', 12_000, 250);
+  } catch (e) {
+    log(`overlay candidates: ${JSON.stringify(findAppWindows(lastDump).map((w) => ({ hwnd: w.Hwnd, title: w.Title, cls: w.Class, tool: w.IsToolWindow, noActivate: w.IsNoActivate, affinity: w.AffinityName, rect: w.Rect })))}`);
+    throw e;
+  }
   await sleep(SETTLE_MS);
   return result;
 }
@@ -276,7 +294,16 @@ async function main() {
     .sort((a, b) => b.Rect.Width * b.Rect.Height - a.Rect.Width * a.Rect.Height)[0] ?? null;
   const evidence = scan(firstDump, probeWin);
   const display = firstDump.Displays.find((x) => x.Primary) ?? firstDump.Displays[0];
+  const probeWindows = firstDump.Windows.filter((w) => w.Pid === probePid);
+  const appWindows = firstDump.Windows.filter((w) => w.Pid === appPid);
   log(`display ${display.Rect.Width}x${display.Rect.Height}, probe=${probeWin ? 'visible' : 'not found'}`);
+  log(`first dump: windows=${firstDump.Windows.length} appPid=${appPid} appWindows=${appWindows.length} probePid=${probePid} probeWindows=${probeWindows.length}`);
+  if (!probeWin) {
+    log(`probe candidates: ${JSON.stringify(probeWindows.slice(0, 5).map((w) => ({ hwnd: w.Hwnd, pid: w.Pid, title: w.Title, cls: w.Class, onscreen: w.IsOnscreen, rect: w.Rect })))}`);
+  }
+  if (!appWindows.length) {
+    log(`app processes: ${JSON.stringify(firstDump.Processes.filter((p) => p.Pid === appPid || p.ParentPid === appPid).slice(0, 8).map((p) => ({ pid: p.Pid, ppid: p.ParentPid, name: p.Name, exe: p.Exe })))}`);
+  }
 
   const runs = [];
   const keepRun = (i) => i === 0 || i === RUNS - 1;
@@ -442,7 +469,10 @@ Scan: ${s.scan.windowScan.titles.length} title(s), ${s.scan.processScan.tree.len
 }
 
 async function uploadArtifacts() {
-  if (!process.env.ACTIONS_RUNTIME_TOKEN || !process.env.ACTIONS_RESULTS_URL) return;
+  if (!process.env.ACTIONS_RUNTIME_TOKEN || !process.env.ACTIONS_RESULTS_URL) {
+    log('artifact upload disabled: Actions runtime variables are absent');
+    return;
+  }
   try {
     const { DefaultArtifactClient } = await import('@actions/artifact');
     const files = [];

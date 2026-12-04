@@ -1,6 +1,25 @@
 // Pixel evidence for proctor-sim: show-vs-hide difference inside the overlay
 // rectangle, in capture pixels. No app-reported numbers.
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import sharp from 'sharp';
+
+const require = createRequire(import.meta.url);
+
+/** Extract one frame from OBS program output (the recording, not OBS's window). */
+export function extractFrame(video, out, atSeconds = 0) {
+  let ffmpeg = 'ffmpeg';
+  try {
+    const bundled = require('ffmpeg-static');
+    if (bundled && fs.existsSync(bundled)) ffmpeg = bundled;
+  } catch { /* system ffmpeg */ }
+  execFileSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-ss', String(atSeconds), '-i', video, '-frames:v', '1', '-y', out], {
+    stdio: 'pipe',
+    timeout: 60_000,
+  });
+  return out;
+}
 
 export async function loadRgb(file, crop) {
   let pipeline = sharp(file).removeAlpha();
