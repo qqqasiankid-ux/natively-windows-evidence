@@ -11130,6 +11130,20 @@ export class AppState {
       disguiseTitle: () => disguiseAppName(this.disguiseMode, process.platform, this.isUndetectable).trim(),
       setTitle: (title) => { if (!win.isDestroyed()) win.setTitle(title); },
     }));
+    // A window created AFTER the last disguise pass keeps Electron's default
+    // window title (the app name) until its page fires page-title-updated —
+    // which never fires for a page without a <title>. Measured on Windows
+    // 2026-12-04 by the external observer: a freshly created aux window still
+    // read "natively" while Undetectable was on and its WDA flag was set, so
+    // the pixels were excluded but the title leaked. Apply the alias now, and
+    // again once the page settles, so no window waits for a title event.
+    const applyAlias = () => {
+      if (!this.isUndetectable || win.isDestroyed()) return;
+      win.setTitle(disguiseAppName(this.disguiseMode, process.platform, true).trim());
+    };
+    applyAlias();
+    wc.on('did-finish-load', applyAlias);
+    win.once('ready-to-show', applyAlias);
   }
 
   // Periodic content-protection backstop while undetectable (Final Round's

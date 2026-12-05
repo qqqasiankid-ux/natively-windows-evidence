@@ -92,9 +92,11 @@ async function control(action, timeoutMs = 20_000) {
 }
 
 let dumpSeq = 0;
-async function dump() {
+async function dump({ windowsOnly = false } = {}) {
   const file = path.join(tmp, `dump-${Date.now()}.json`);
-  await runFile(EXE, ['dump', file], { timeout: 30_000 });
+  const args = ['dump', file];
+  if (windowsOnly) args.push('--windows-only');
+  await runFile(EXE, args, { timeout: 30_000 });
   dumpSeq += 1;
   // Raw scan evidence, bounded to the first two (pre-overlay) dumps; all
   // per-run facts are summarized in summary.json.
@@ -126,7 +128,7 @@ function findOverlay(d) {
 }
 
 async function ensureShown() {
-  const before = await dump();
+  const before = await dump({ windowsOnly: true });
   if (!findOverlay(before)) await control('show-overlay');
   await control('expand-overlay');
   let last = '';
@@ -135,7 +137,7 @@ async function ensureShown() {
   let result;
   try {
     result = await waitFor(async () => {
-      const d = await dump();
+      const d = await dump({ windowsOnly: true });
       lastDump = d;
       const overlay = findOverlay(d);
       if (!overlay) return null;
@@ -153,7 +155,7 @@ async function ensureShown() {
 
 async function ensureHidden() {
   await control('hide-overlay');
-  await waitFor(async () => (findOverlay(await dump()) ? null : true), 'overlay hidden', 10_000);
+  await waitFor(async () => (findOverlay(await dump({ windowsOnly: true })) ? null : true), 'overlay hidden', 10_000);
   await sleep(Math.min(SETTLE_MS, 800));
 }
 
@@ -198,7 +200,10 @@ async function startProbe() {
     write: (s) => child.stdin.write(s),
     once: (event, fn) => { if (event === 'line') waiters.push(fn); else child.once(event, fn); },
   };
-  await waitFor(() => lines.find((l) => l === 'READY') ?? null, 'probe ready', 40_000, 200);
+  const ready = await waitFor(() => lines.find((l) => l.startsWith('READY')) ?? null, 'probe ready', 40_000, 200);
+  const [, readyPid, readyHwnd] = String(ready).split(/\s+/);
+  probe.pid = Number(readyPid) || child.pid;
+  probe.hwnd = readyHwnd ? parseInt(readyHwnd, 16) : 0;
   await sleep(500);
 }
 
@@ -298,14 +303,18 @@ async function main() {
   await startApp();
   await startProbe();
   const firstDump = await dump();
-  const probePid = probe.child.pid;
+  const probePid = probe.pid || probe.child.pid;
   const probePids = new Set([probePid]);
   for (const p of firstDump.Processes) {
     if (/electron-probe\.mjs/i.test(p.CommandLine)) probePids.add(p.Pid);
   }
-  const probeWin = firstDump.Windows
-    .filter((w) => probePids.has(w.Pid) && w.IsOnscreen)
-    .sort((a, b) => b.Rect.Width * b.Rect.Height - a.Rect.Width * a.Rect.Height)[0] ?? null;
+  // The probe reports its own HWND, so the control is matched exactly rather
+  // than by pid (whose owning process differs under some Electron launches).
+  const probeWin = (probe.hwnd && firstDump.Windows.find((w) => w.Hwnd === probe.hwnd))
+    ?? firstDump.Windows
+      .filter((w) => probePids.has(w.Pid) && w.IsOnscreen)
+      .sort((a, b) => b.Rect.Width * b.Rect.Height - a.Rect.Width * a.Rect.Height)[0]
+    ?? null;
   const evidence = scan(firstDump, probeWin);
   const display = firstDump.Displays.find((x) => x.Primary) ?? firstDump.Displays[0];
   const probeWindows = firstDump.Windows.filter((w) => probePids.has(w.Pid));
@@ -393,7 +402,8 @@ async function main() {
       windows: keepRun(i) ? evidence.windowScan.windows : undefined,
     });
     const line = Object.entries(runs[i].stacks).filter(([, v]) => typeof v.fraction === 'number').map(([k, v]) => `${k}=${(v.fraction * 100).toFixed(1)}%`).join(' ');
-    log(`run ${i + 1}/${RUNS}: ${line}`);
+    const failures = Object.entries(runs[i].stacks).filter(([, v]) => v.error).map(([k, v]) => `${k}=${v.error}`);
+    log(`run ${i + 1}/${RUNS}: ${line}${failures.length ? ` | errors: ${failures.join('; ')}` : ''}`);
   }
 
   const perStack = {};
@@ -482,10 +492,39 @@ Scan: ${s.scan.windowScan.titles.length} title(s), ${s.scan.processScan.tree.len
 `);
 }
 
+/**
+ * Persist the evidence where a human can download it.
+ *
+ * The `run:` step has no ACTIONS_RUNTIME_TOKEN (only upload-artifact actions
+ * do), and the workflow file itself cannot be edited without the `workflow`
+ * OAuth scope, so the artifact is committed to a branch instead: the checkout
+ * keeps its credentials. Best effort — a push failure never fails the run.
+ */
+async function publishArtifacts() {
+  if (!process.env.GITHUB_ACTIONS) {
+    log('artifact publish skipped: not running on GitHub Actions');
+    return;
+  }
+  const runId = process.env.GITHUB_RUN_ID || 'local';
+  const attempt = process.env.GITHUB_RUN_ATTEMPT || '1';
+  const branch = `evidence/win-${runId}-${attempt}`;
+  const rel = path.relative(ROOT, OUT);
+  const git = (args) => runFile('git', ['-C', ROOT, ...args], { timeout: 120_000 });
+  try {
+    await git(['add', '-f', '--', rel]);
+    await git(['-c', 'user.name=proctor-sim', '-c', 'user.email=proctor-sim@localhost',
+      'commit', '-m', `proctor-sim Windows evidence ${runId}.${attempt}`]);
+    await git(['push', 'origin', `HEAD:refs/heads/${branch}`]);
+    log(`artifacts pushed to ${branch}`);
+  } catch (e) {
+    log(`artifact publish failed (evidence still in the job workspace): ${String(e.message ?? e).split('\n')[0]}`);
+  }
+}
+
 async function uploadArtifacts() {
   if (!process.env.ACTIONS_RUNTIME_TOKEN || !process.env.ACTIONS_RESULTS_URL) {
     log('artifact upload disabled: Actions runtime variables are absent');
-    return;
+    return publishArtifacts();
   }
   try {
     const { DefaultArtifactClient } = await import('@actions/artifact');

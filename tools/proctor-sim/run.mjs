@@ -15,13 +15,14 @@
 // tools/proctor-sim/win (compile + run on a Windows host); this script exits
 // with instructions instead of pretending.
 import { execFile, execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { loadRgb, toPixels, diffFraction, stats } from './lib/analyze.mjs';
+import { loadRgb, toPixels, diffFraction, stats, extractFrame } from './lib/analyze.mjs';
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -199,6 +200,50 @@ async function captureWithRetry(fn, attempts = 3) {
     try { return await fn(); } catch (e) { last = e; await sleep(750); }
   }
   throw last;
+}
+
+async function startObsSession(video, display) {
+  const stopFile = path.join(tmp, 'obs-stop');
+  const startedFile = path.join(tmp, 'obs-started.json');
+  const outputWidth = Math.min(1280, Math.floor(display.bounds.width / 2) * 2);
+  const outputHeight = Math.max(2, Math.round((outputWidth * display.bounds.height / display.bounds.width) / 2) * 2);
+  const child = spawn(process.execPath, [
+    path.join(ROOT, 'tools/proctor-sim/obs-capture.mjs'),
+    `--out=${video}`,
+    `--stop-file=${stopFile}`,
+    `--started-file=${startedFile}`,
+    `--display-id=${display.id}`,
+    `--base-width=${display.bounds.width}`,
+    `--base-height=${display.bounds.height}`,
+    `--output-width=${outputWidth}`,
+    `--output-height=${outputHeight}`,
+  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (d) => { stdout += d; });
+  child.stderr.on('data', (d) => { stderr += d; });
+  await waitFor(() => {
+    if (fs.existsSync(startedFile)) return true;
+    if (child.exitCode !== null) throw new Error(`obs-capture exited ${child.exitCode}: ${stderr.trim() || stdout.trim()}`);
+    return null;
+  }, 'OBS recording start', 60_000, 250);
+  const started = JSON.parse(fs.readFileSync(startedFile, 'utf8'));
+  return { child, stopFile, startedAtMs: new Date(started.startedAt).getTime(), stdout: () => stdout, stderr: () => stderr };
+}
+
+async function stopObsSession(session) {
+  fs.writeFileSync(session.stopFile, 'stop\n');
+  const code = await new Promise((resolve) => {
+    const timer = setTimeout(() => resolve('timeout'), 30_000);
+    session.child.once('exit', (exitCode) => { clearTimeout(timer); resolve(exitCode); });
+  });
+  if (code === 'timeout') {
+    try { session.child.kill('SIGKILL'); } catch { /* gone */ }
+    throw new Error('obs-capture did not stop within 30s');
+  }
+  const line = session.stdout().trim().split('\n').filter(Boolean).pop();
+  if (code !== 0) throw new Error(`obs-capture exited ${code}: ${session.stderr().trim() || line}`);
+  return JSON.parse(line);
 }
 
 async function captureProbe(kind, out) {
@@ -381,6 +426,16 @@ async function main() {
   const scan = await scanEvidence();
   const runs = [];
   const keepRun = (i) => i === 0 || i === RUNS - 1;
+  const obsVideo = path.join(OUT, 'obs.mov');
+  let obsSession = null;
+  let obsStartError = null;
+  try {
+    obsSession = await startObsSession(obsVideo, display);
+    log('OBS direct recording started');
+  } catch (e) {
+    obsStartError = String(e.message ?? e);
+    log(`OBS direct UNVERIFIED: ${obsStartError.split('\n')[0]}`);
+  }
 
   for (let i = 0; i < RUNS; i++) {
     const { overlay, windows } = i === 0 ? firstShown : await ensureShown();
@@ -389,6 +444,7 @@ async function main() {
     // that can be polluted by whatever is behind it.
     await control('mark-overlay');
     await sleep(400);
+    const obsShownStartMs = Date.now();
     const stamp = String(i + 1).padStart(2, '0');
     const points = rectInPoints(overlay, display);
     const shots = {};
@@ -403,7 +459,9 @@ async function main() {
         delete shots[stack.id].shown;
       }
     }
+    const obsShownEndMs = Date.now();
     await ensureHidden();
+    const obsHiddenStartMs = Date.now();
     for (const stack of STACKS) {
       const s = shots[stack.id];
       if (!s.shown || stack.window) continue;
@@ -414,6 +472,7 @@ async function main() {
         delete s.hidden;
       }
     }
+    const obsHiddenEndMs = Date.now();
     await ensureShown();
 
     // Positive control: locate the probe's real CGWindow by the probe process,
@@ -489,6 +548,13 @@ async function main() {
       capturePoints: points,
       stacks,
       probeVisible,
+      probePoints,
+      obsTiming: {
+        shownStartMs: obsShownStartMs,
+        shownEndMs: obsShownEndMs,
+        hiddenStartMs: obsHiddenStartMs,
+        hiddenEndMs: obsHiddenEndMs,
+      },
       windows: keepRun(i) ? windows.cgWindows.filter((w) => w.ownerPid === appPid).map((w) => ({ id: w.id, title: w.title, layer: w.layer, alpha: w.alpha, onscreen: w.onscreen, bounds: w.bounds })) : undefined,
     });
     const line = Object.entries(stacks)
@@ -498,23 +564,80 @@ async function main() {
     log(`run ${i + 1}/${RUNS}: ${line}`);
   }
 
+  const obsFrames = [];
+  let obsArtifact = null;
+  if (obsSession) {
+    try {
+      const startedAtMs = obsSession.startedAtMs;
+      // x264 buffers several seconds at 5fps; without trailing pad the last
+      // states are inside the encoder lookahead rather than the finished file.
+      await sleep(9000);
+      const result = await stopObsSession(obsSession);
+      obsSession = null;
+      obsArtifact = {
+        video: path.relative(ROOT, result.outputPath ?? obsVideo),
+        nativeVideo: result.nativePath,
+        bytes: result.bytes,
+        sha256: crypto.createHash('sha256').update(fs.readFileSync(result.outputPath ?? obsVideo)).digest('hex'),
+      };
+      for (const [index, run] of runs.entries()) {
+        const stamp = String(index + 1).padStart(2, '0');
+        const shown = path.join(IMAGES, `run${stamp}-obs-shown.png`);
+        const hidden = path.join(IMAGES, `run${stamp}-obs-hidden.png`);
+        const shownAt = (((run.obsTiming.shownStartMs + run.obsTiming.shownEndMs) / 2) - startedAtMs) / 1000;
+        const hiddenAt = (((run.obsTiming.hiddenStartMs + run.obsTiming.hiddenEndMs) / 2) - startedAtMs) / 1000;
+        const entry = { kind: 'obs-displaycapture', videoOffsets: { shownAt, hiddenAt } };
+        try {
+          extractFrame(result.outputPath ?? obsVideo, shown, Math.max(0, shownAt));
+          extractFrame(result.outputPath ?? obsVideo, hidden, Math.max(0, hiddenAt));
+          const meta = await loadRgb(shown);
+          entry.capture = { width: meta.width, height: meta.height };
+          entry.fraction = await magentaFraction(shown, run.capturePoints, display);
+          entry.hiddenFraction = await magentaFraction(hidden, run.capturePoints, display);
+          run.probeVisible.obs = await magentaFraction(shown, run.probePoints, display);
+          if (keepRun(index)) obsFrames.push(shown, hidden);
+          else {
+            fs.unlinkSync(shown);
+            fs.unlinkSync(hidden);
+          }
+        } catch (e) {
+          entry.error = String(e.message ?? e).split('\n')[0];
+        }
+        run.stacks.obs = entry;
+      }
+      // The recording is evidence while it is being decoded; keep the hash and
+      // first/last frames rather than a large full-screen video artifact.
+      for (const file of new Set([result.outputPath ?? obsVideo, result.nativePath])) {
+        const resolved = path.resolve(file);
+        if (resolved.startsWith(`${path.resolve(OUT)}${path.sep}`)) {
+          try { fs.unlinkSync(resolved); } catch { /* already gone */ }
+        }
+      }
+    } catch (e) {
+      obsStartError = String(e.message ?? e);
+      for (const run of runs) run.stacks.obs = { kind: 'obs-displaycapture', error: obsStartError.split('\n')[0] };
+    }
+  } else {
+    for (const run of runs) run.stacks.obs = { kind: 'obs-displaycapture', error: obsStartError ?? 'OBS not started' };
+  }
+
+  const stackIds = [...STACKS.map((stack) => stack.id), 'obs'];
   const perStack = {};
-  for (const stack of STACKS) {
-    const values = runs.map((r) => r.stacks[stack.id]?.fraction).filter((n) => typeof n === 'number');
-    perStack[stack.id] = { ...stats(values), values };
+  for (const id of stackIds) {
+    const values = runs.map((r) => r.stacks[id]?.fraction).filter((n) => typeof n === 'number');
+    perStack[id] = { ...stats(values), values };
   }
   const hiddenStack = {};
-  for (const stack of STACKS) {
-    const values = runs.map((r) => r.stacks[stack.id]?.hiddenFraction).filter((n) => typeof n === 'number');
-    hiddenStack[stack.id] = { ...stats(values), values };
+  for (const id of stackIds) {
+    const values = runs.map((r) => r.stacks[id]?.hiddenFraction).filter((n) => typeof n === 'number');
+    hiddenStack[id] = { ...stats(values), values };
   }
   const overThreshold = Object.entries(perStack).filter(([, s]) => s && s.mean > 0.02).map(([k]) => k);
-  const incompleteStacks = STACKS
-    .filter((stack) => (perStack[stack.id]?.n ?? 0) < RUNS)
-    .map((stack) => stack.id);
+  const incompleteStacks = stackIds
+    .filter((id) => (perStack[id]?.n ?? 0) < RUNS);
   const controlFailures = runs
-    .filter((r) => STACKS.some((stack) =>
-      typeof r.stacks[stack.id]?.fraction === 'number' && !(r.probeVisible?.[stack.id] >= 0.05)
+    .filter((r) => stackIds.some((id) =>
+      typeof r.stacks[id]?.fraction === 'number' && !(r.probeVisible?.[id] >= 0.05)
     ))
     .map((r) => r.run);
   const renderProof = runs.some((r) =>
@@ -550,6 +673,7 @@ async function main() {
       },
     },
     scan,
+    obs: obsArtifact ? { ...obsArtifact, frames: obsFrames.map((file) => path.relative(ROOT, file)) } : { status: 'UNVERIFIED', error: obsStartError ?? 'OBS not started' },
     perStack,
     hiddenStack,
     runs,

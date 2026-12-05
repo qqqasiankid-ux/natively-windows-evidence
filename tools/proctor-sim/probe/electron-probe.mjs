@@ -4,7 +4,10 @@
 //   dc <out.png>   desktopCapturer.getSources (screen thumbnail)
 //   gdm <out.png>  navigator.mediaDevices.getDisplayMedia in a renderer
 //   quit
-// Prints "READY" once, then "OK <kind> <path> <w> <h>" / "ERR <kind> <error>".
+// Prints "READY <pid> <hwnd-hex>" once, then "OK <kind> <path> <w> <h>" /
+// "ERR <kind> <error>". The HWND is the probe window's real handle, so the
+// external observer can measure it as a positive control instead of guessing
+// a rectangle (Windows) or matching a title (macOS).
 //
 // Run: env -u ELECTRON_RUN_AS_NODE ./node_modules/.bin/electron tools/proctor-sim/probe/electron-probe.mjs
 // The probe window is small and parked bottom-right so its pixels are far from
@@ -105,8 +108,15 @@ async function handle(line) {
 }
 
 app.whenReady().then(async () => {
-  await ensureCaptureWindow();
-  outLine('READY');
+  const win = await ensureCaptureWindow();
+  // BigInt64/BigInt32 depending on arch; toString(16) is the HWND the Win32
+  // dump reports, so the observer matches the real window, not a guess.
+  let hwnd = '';
+  try {
+    const handle = win.getNativeWindowHandle();
+    hwnd = (handle.length >= 8 ? handle.readBigUInt64LE(0) : BigInt(handle.readUInt32LE(0))).toString(16);
+  } catch { /* macOS/Linux: no HWND */ }
+  outLine(`READY ${process.pid} ${hwnd}`);
   const rl = readline.createInterface({ input: process.stdin });
   let busy = Promise.resolve();
   rl.on('line', (line) => {

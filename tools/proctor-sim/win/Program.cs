@@ -54,7 +54,12 @@ internal static class Program
             switch (args[0])
             {
                 case "dump":
-                    File.WriteAllText(args[1], JsonSerializer.Serialize(Dump(), Json.Options));
+                    // windows-only: the per-run poll only needs the HWND tree.
+                    // The full dump (WMI process rows, modules, Authenticode) is
+                    // expensive on a runner with ~150 processes, so it is
+                    // collected once for the scan evidence instead of per poll.
+                    var windowsOnly = args.Length > 2 && args[2] == "--windows-only";
+                    File.WriteAllText(args[1], JsonSerializer.Serialize(Dump(windowsOnly), Json.Options));
                     Console.WriteLine($"ok dump {args[1]}");
                     return 0;
                 case "capture":
@@ -118,10 +123,23 @@ internal static class Program
     }
 
     // ── scan ─────────────────────────────────────────────────────────────
-    private static DumpModel Dump()
+    private static DumpModel Dump(bool windowsOnly = false)
     {
         var windows = new List<WindowModel>();
         Native.EnumWindows((hwnd, _) => { AddWindow(windows, hwnd, 0); return true; }, IntPtr.Zero);
+
+        if (windowsOnly)
+        {
+            return new DumpModel
+            {
+                CapturedAt = DateTimeOffset.UtcNow.ToString("O"),
+                Host = HostInfo(),
+                Displays = Displays(),
+                Windows = windows,
+                Processes = new List<ProcessModel>(),
+                CapturePaths = new[] { "bitblt", "printwindow", "dxgi", "wgc" },
+            };
+        }
 
         var processRows = ProcessRows();
         var wanted = windows.Select(w => w.Pid).Where(p => p != 0).ToHashSet();
@@ -137,6 +155,7 @@ internal static class Program
         foreach (var pid in wanted) AddTree(pid);
 
         var signatures = new Dictionary<string, SignatureModel>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in tree) FillModules(p);
         foreach (var p in tree.Where(p => !string.IsNullOrEmpty(p.Exe)).Take(12))
         {
             if (!signatures.ContainsKey(p.Exe)) signatures[p.Exe] = Signature.Verify(p.Exe);
@@ -146,20 +165,22 @@ internal static class Program
         return new DumpModel
         {
             CapturedAt = DateTimeOffset.UtcNow.ToString("O"),
-            Host = new
-            {
-                os = Environment.OSVersion.VersionString,
-                build = Environment.OSVersion.Version.Build,
-                arch = RuntimeInformation.OSArchitecture.ToString(),
-                user = Environment.UserName,
-                session = Process.GetCurrentProcess().SessionId,
-            },
+            Host = HostInfo(),
             Displays = Displays(),
             Windows = windows,
             Processes = tree,
             CapturePaths = new[] { "bitblt", "printwindow", "dxgi", "wgc" },
         };
     }
+
+    private static object HostInfo() => new
+    {
+        os = Environment.OSVersion.VersionString,
+        build = Environment.OSVersion.Version.Build,
+        arch = RuntimeInformation.OSArchitecture.ToString(),
+        user = Environment.UserName,
+        session = Process.GetCurrentProcess().SessionId,
+    };
 
     private static void AddWindow(List<WindowModel> list, IntPtr hwnd, int depth)
     {
@@ -209,26 +230,35 @@ internal static class Program
         using var searcher = new ManagementObjectSearcher("SELECT ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine FROM Win32_Process");
         foreach (var o in searcher.Get())
         {
-            var pid = Convert.ToInt32(o["ProcessId"]);
-            var exe = o["ExecutablePath"] as string ?? "";
-            var modules = new List<string>();
-            try
-            {
-                using var p = Process.GetProcessById(pid);
-                foreach (ProcessModule m in p.Modules) { if (modules.Count >= 60) break; if (!string.IsNullOrEmpty(m.FileName)) modules.Add(m.FileName); }
-            }
-            catch { /* access denied / bitness */ }
             rows.Add(new ProcessModel
             {
-                Pid = pid,
+                Pid = Convert.ToInt32(o["ProcessId"]),
                 ParentPid = Convert.ToInt32(o["ParentProcessId"]),
                 Name = o["Name"] as string ?? "",
-                Exe = exe,
+                Exe = o["ExecutablePath"] as string ?? "",
                 CommandLine = o["CommandLine"] as string ?? "",
-                Modules = modules,
+                Modules = new List<string>(),
             });
         }
         return rows;
+    }
+
+    /// <summary>
+    /// Loaded modules for one process. Reading Modules of every process on a CI
+    /// box is slow and mostly access-denied, so the caller fills only the tree.
+    /// </summary>
+    private static void FillModules(ProcessModel row)
+    {
+        try
+        {
+            using var p = Process.GetProcessById(row.Pid);
+            foreach (ProcessModule m in p.Modules)
+            {
+                if (row.Modules.Count >= 60) break;
+                if (!string.IsNullOrEmpty(m.FileName)) row.Modules.Add(m.FileName);
+            }
+        }
+        catch { /* access denied / bitness */ }
     }
 
     private static List<DisplayModel> Displays()

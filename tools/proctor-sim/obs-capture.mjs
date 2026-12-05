@@ -5,7 +5,7 @@
 // scene, records the real screen, and prints the resulting media path.
 //
 //   node tools/proctor-sim/obs-capture.mjs --seconds=3 --out=evidence/obs.mkv
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -89,6 +89,7 @@ function rpc(ws) {
       const p = pending.get(msg.d.requestId);
       if (p) {
         pending.delete(msg.d.requestId);
+        clearTimeout(p.timer);
         if (msg.d.requestStatus?.result) p.resolve(msg.d.responseData ?? {});
         else p.reject(new Error(`${msg.d.requestType}: ${msg.d.requestStatus?.comment || msg.d.requestStatus?.code}`));
       }
@@ -96,11 +97,11 @@ function rpc(ws) {
   });
   return (requestType, requestData = {}) => new Promise((resolve, reject) => {
     const id = requestId();
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ op: 6, d: { requestType, requestId: id, requestData } }));
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       if (pending.delete(id)) reject(new Error(`${requestType} timed out`));
-    }, 30_000).unref?.();
+    }, 30_000);
+    pending.set(id, { resolve, reject, timer });
+    ws.send(JSON.stringify({ op: 6, d: { requestType, requestId: id, requestData } }));
   });
 }
 
@@ -128,24 +129,136 @@ async function handshake(ws) {
   });
 }
 
+async function waitUntilReady(call) {
+  const deadline = Date.now() + 20_000;
+  let lastError;
+  while (Date.now() < deadline) {
+    try {
+      await call('GetSceneList');
+      return;
+    } catch (e) {
+      lastError = e;
+      if (!/not ready/i.test(String(e?.message ?? e))) throw e;
+      await sleep(250);
+    }
+  }
+  throw lastError ?? new Error('OBS did not become ready');
+}
+
+function displayId() {
+  const explicit = Number(arg('display-id', '0'));
+  if (explicit > 0) return explicit;
+  if (process.platform !== 'darwin') return 0;
+  try {
+    const script = "import ctypes;cg=ctypes.CDLL('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics');print(cg.CGMainDisplayID())";
+    return Number(execFileSync('python3', ['-c', script], { encoding: 'utf8', timeout: 5000 }).trim()) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function selectDisplay(call, input) {
+  if (process.platform !== 'darwin') return;
+  const id = displayId();
+  if (!id) throw new Error('pass --display-id=<CGDirectDisplayID>; no main display id was detected');
+  await call('SetInputSettings', {
+    inputName: input,
+    inputSettings: { type: 0, display: id, show_cursor: false },
+    overlay: true,
+  });
+}
+
+async function fitDisplaySource(call, scene, input) {
+  const deadline = Date.now() + 10_000;
+  let lastError;
+  while (Date.now() < deadline) {
+    try {
+      const items = await call('GetSceneItemList', { sceneName: scene });
+      const item = items.sceneItems?.find((x) => x.inputName === input || x.sourceName === input);
+      const transform = item && await call('GetSceneItemTransform', { sceneName: scene, sceneItemId: item.sceneItemId });
+      const source = transform?.sceneItemTransform;
+      const video = await call('GetVideoSettings');
+      if (item && source?.sourceWidth > 0 && source?.sourceHeight > 0) {
+        const scale = Math.min(video.baseWidth / source.sourceWidth, video.baseHeight / source.sourceHeight);
+        await call('SetSceneItemTransform', {
+          sceneName: scene,
+          sceneItemId: item.sceneItemId,
+          sceneItemTransform: { positionX: 0, positionY: 0, scaleX: scale, scaleY: scale },
+        });
+        return;
+      }
+    } catch (e) { lastError = e; }
+    await sleep(250);
+  }
+  throw lastError ?? new Error('OBS display source did not report a size');
+}
+
+async function waitForFinishedFile(file) {
+  let last = -1;
+  let stable = 0;
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    let size = 0;
+    try { size = fs.statSync(file).size; } catch { /* not written yet */ }
+    if (size > 0 && size === last) {
+      stable += 1;
+      if (stable >= 2) return size;
+    } else {
+      stable = 0;
+      last = size;
+    }
+    await sleep(300);
+  }
+  return Math.max(0, last);
+}
+
 async function main() {
   if (!fs.existsSync(obsBinary())) throw new Error(`OBS not found at ${obsBinary()}`);
   enableWebsocket();
   fs.mkdirSync(path.dirname(out), { recursive: true });
-  const child = spawn(obsBinary(), ['--minimize-to-tray', '--disable-shutdown-check'], {
+  // OBS 32+ blocks startup on stale crash sentinels; they are zero-byte
+  // markers, not recordings or scene data.
+  const sentinelDir = path.join(configHome, '.sentinel');
+  try {
+    for (const name of fs.readdirSync(sentinelDir)) {
+      const file = path.join(sentinelDir, name);
+      if (name.startsWith('run_') && fs.statSync(file).size === 0) fs.unlinkSync(file);
+    }
+  } catch { /* first run */ }
+  const child = spawn(obsBinary(), ['--minimize-to-tray', '--multi', '--disable-updater', '--disable-missing-files-check'], {
     stdio: 'ignore',
     detached: false,
     env: { ...process.env },
   });
+  let exited = false;
+  child.on('exit', () => { exited = true; });
   let ws;
   try {
     ws = await connect();
     await handshake(ws);
     const call = rpc(ws);
+    await waitUntilReady(call);
     const scene = 'proctor-sim';
     const input = 'proctor-display';
+    try { await call('CreateProfile', { profileName: 'proctor-sim' }); } catch { /* exists */ }
+    for (let i = 0; i < 20; i++) {
+      const profiles = await call('GetProfileList');
+      if (profiles.currentProfileName === 'proctor-sim') break;
+      try { await call('SetCurrentProfile', { profileName: 'proctor-sim' }); } catch { /* already switching */ }
+      await sleep(150);
+      if (i === 19) throw new Error('OBS did not switch to the proctor-sim profile');
+    }
     try { await call('CreateSceneCollection', { sceneCollectionName: 'proctor-sim' }); } catch { /* exists */ }
     try { await call('CreateScene', { sceneName: scene }); } catch { /* exists */ }
+    for (const [parameterName, parameterValue] of [['VBitrate', '1000'], ['ABitrate', '64']]) {
+      try { await call('SetProfileParameter', { parameterCategory: 'SimpleOutput', parameterName, parameterValue }); } catch { /* use defaults */ }
+    }
+    const videoSettings = { fpsNumerator: 5, fpsDenominator: 1 };
+    for (const [key, name] of [['baseWidth', 'base-width'], ['baseHeight', 'base-height'], ['outputWidth', 'output-width'], ['outputHeight', 'output-height']]) {
+      const value = Number(arg(name, '0'));
+      if (value > 0) videoSettings[key] = value;
+    }
+    try { await call('SetVideoSettings', videoSettings); } catch { /* use the profile default */ }
     const kinds = process.platform === 'darwin'
       ? ['screen_capture', 'display_capture']
       : process.platform === 'win32' ? ['monitor_capture', 'screen_capture'] : ['xshm_input'];
@@ -169,7 +282,9 @@ async function main() {
       const list = await call('GetInputList');
       if (!list.inputs?.some((i) => i.inputName === input)) throw lastError;
     }
+    await selectDisplay(call, input);
     await call('SetCurrentProgramScene', { sceneName: scene });
+    await fitDisplaySource(call, scene, input);
     try { await call('SetRecordDirectory', { recordDirectory: path.dirname(out) }); } catch { /* older OBS */ }
     await call('StartRecord');
     if (startedFile) {
@@ -186,16 +301,16 @@ async function main() {
     const stopped = await call('StopRecord');
     const media = stopped.outputPath || stopped.recordingPath;
     if (!media) throw new Error(`OBS did not report an output path: ${JSON.stringify(stopped)}`);
-    if (path.resolve(media) !== out) {
-      try { fs.copyFileSync(media, out); } catch { /* leave the native path */ }
-    }
+    const bytes = await waitForFinishedFile(media);
+    if (!bytes) throw new Error(`OBS recording stayed empty: ${media}`);
+    if (path.resolve(media) !== out) fs.copyFileSync(media, out);
     console.log(JSON.stringify({ ok: true, outputPath: out, nativePath: media, bytes: fs.statSync(out).size }));
   } finally {
     try { ws?.close(); } catch { /* gone */ }
-    if (process.platform === 'darwin') {
-      try { process.kill(child.pid, 'SIGTERM'); } catch { /* gone */ }
-    } else {
-      try { child.kill(); } catch { /* gone */ }
+    try { child.kill('SIGTERM'); } catch { /* gone */ }
+    await sleep(1500);
+    if (!exited) {
+      try { child.kill('SIGKILL'); } catch { /* gone */ }
     }
   }
 }

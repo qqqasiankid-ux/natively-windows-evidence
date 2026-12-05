@@ -18,6 +18,7 @@ export function extractFrame(video, out, atSeconds = 0) {
     stdio: 'pipe',
     timeout: 60_000,
   });
+  if (!fs.existsSync(out) || fs.statSync(out).size === 0) throw new Error(`no frame at ${atSeconds}s in ${video}`);
   return out;
 }
 
